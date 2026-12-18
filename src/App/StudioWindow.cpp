@@ -2,6 +2,7 @@
 
 #include "StudioGraph.h"
 #include "StudioPanels.h"
+#include "StudioPianoRoll.h"
 
 #include <NoxUI/Layout/UIWrapBox.h>
 
@@ -304,8 +305,15 @@ namespace NoxStudio
         NoxUI::AppendSync(*m_Root, [this]()
         {
             PollMeters();
+            // Tracks added or deleted (Song menu, undo, redo): the mixer and the graph are built again.
+            if (m_Session.TracksRevision() != m_TracksSeen)
+            {
+                m_TracksSeen = m_Session.TracksRevision();
+                m_Context.Defer([this]() { TracksChanged(); });
+            }
             // The panel's content follows the tab and the track it shows (and the track's instrument).
-            std::string key = std::to_string(static_cast<int>(m_PanelTab)) + "/" + std::to_string(m_PanelTrack) + "/" + std::to_string(m_SongRevision);
+            std::string key = std::to_string(static_cast<int>(m_PanelTab)) + "/" + std::to_string(m_PanelTrack) + "/" +
+                              std::to_string(m_Session.TracksRevision());
             if (m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount())
                 key += "/" + m_Session.Track(static_cast<size_t>(m_PanelTrack)).Instrument;
             if (key != m_PanelBuiltFor)
@@ -335,6 +343,10 @@ namespace NoxStudio
         bar->AddDynamicMenu("File", [this]()
         {
             std::vector<NoxUI::UIMenuItem> items;
+            NoxUI::UIMenuItem newSong = MenuItem("New Song", "Ctrl+N");
+            newSong.Tooltip = "An empty song: one track (Square Lead) at 120 BPM, to draw notes in";
+            newSong.OnTrigger = [this]() { NewSong(); };
+            items.push_back(newSong);
             NoxUI::UIMenuItem openMidi = MenuItem("Open MIDI...", "Ctrl+O");
             openMidi.OnTrigger = [this]() { if (m_Host.ShowOpenMidi) m_Host.ShowOpenMidi(); };
             items.push_back(openMidi);
@@ -368,6 +380,56 @@ namespace NoxStudio
             NoxUI::UIMenuItem quit = MenuItem("Quit", "Alt+F4");
             quit.OnTrigger = [this]() { if (m_Host.Quit) m_Host.Quit(); };
             items.push_back(quit);
+            return items;
+        });
+
+        bar->AddDynamicMenu("Edit", [this]()
+        {
+            std::vector<NoxUI::UIMenuItem> items;
+            NoxUI::UIMenuItem undo = MenuItem(m_Session.CanUndo() ? "Undo " + m_Session.UndoName() : std::string("Undo"), "Ctrl+Z");
+            undo.Enabled = m_Session.CanUndo();
+            undo.OnTrigger = [this]() { Undo(); };
+            items.push_back(undo);
+            NoxUI::UIMenuItem redo = MenuItem(m_Session.CanRedo() ? "Redo " + m_Session.RedoName() : std::string("Redo"), "Ctrl+Y");
+            redo.Enabled = m_Session.CanRedo();
+            redo.OnTrigger = [this]() { Redo(); };
+            items.push_back(redo);
+            NoxUI::UIMenuItem separator;
+            separator.IsSeparator = true;
+            items.push_back(separator);
+            const bool rollOpen = m_PanelTab == PanelTab::PianoRoll && m_PianoRoll->Track() >= 0;
+            NoxUI::UIMenuItem all = MenuItem("Select All Notes", "Ctrl+A");
+            all.Enabled = rollOpen;
+            all.Tooltip = "The notes of the track the Piano Roll shows";
+            all.OnTrigger = [this]() { m_PianoRoll->SelectAll(); m_Context.RequestRedraw(); };
+            items.push_back(all);
+            NoxUI::UIMenuItem del = MenuItem("Delete Notes", "Delete");
+            del.Enabled = rollOpen && m_PianoRoll->SelectedCount() > 0;
+            del.Tooltip = "The selected notes in the Piano Roll";
+            del.OnTrigger = [this]() { m_PianoRoll->DeleteSelected(); };
+            items.push_back(del);
+            return items;
+        });
+
+        bar->AddDynamicMenu("Song", [this]()
+        {
+            std::vector<NoxUI::UIMenuItem> items;
+            NoxUI::UIMenuItem add = MenuItem("Add Track");
+            add.Tooltip = "A new track with this instrument; the Piano Roll opens on it";
+            for (const std::string& name : StudioSession::InstrumentChoices())
+            {
+                NoxUI::UIMenuItem choice = MenuItem(name);
+                choice.OnTrigger = [this, name]() { AddTrack(name); };
+                add.SubItems.push_back(choice);
+            }
+            add.Enabled = m_Session.TrackCount() < StudioPlayer::kMaxTracks;
+            items.push_back(add);
+            const bool hasTrack = m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount();
+            NoxUI::UIMenuItem del = MenuItem(hasTrack ? "Delete Track \"" + TrackLabel(static_cast<size_t>(m_PanelTrack)) + "\"" : std::string("Delete Track"));
+            del.Enabled = hasTrack;
+            del.Tooltip = "The track the panel shows (click its Note Clip or instrument in the graph to pick another); Ctrl+Z brings it back";
+            del.OnTrigger = [this]() { if (m_PanelTrack >= 0) DeleteTrack(static_cast<size_t>(m_PanelTrack)); };
+            items.push_back(del);
             return items;
         });
 
@@ -441,8 +503,15 @@ namespace NoxStudio
         };
         m_Graph->OnDialCommitted = [this](size_t track)
         {
-            m_Context.Defer([this, track]() { RenderChanged(TrackLabel(track) + ": " + m_Session.Track(track).Instrument + " dial"); });
+            m_Context.Defer([this, track]()
+            {
+                if (track >= m_Session.TrackCount())
+                    return;
+                Commit("Change Dial");
+                RenderChanged(TrackLabel(track) + ": " + m_Session.Track(track).Instrument + " dial");
+            });
         };
+        m_Graph->OnMixCommitted = [this](const std::string& what) { Commit(what); };
 
         // The panel under the graph: its tabs, then the content of the open one.
         auto tabs = Box(UIOrientation::Horizontal, "StudioPanelTabs");
@@ -497,7 +566,90 @@ namespace NoxStudio
         card->AddChild(split);
 
         m_PianoRoll = MakeUI<PianoRollView>(m_Session, m_Player);
+        m_PianoRoll->OnEdited = [this](const std::string& what)
+        {
+            const size_t track = static_cast<size_t>(std::max(0, m_PianoRoll->Track()));
+            m_Graph->ExternalRevision++;
+            m_Context.Defer([this, track, what]()
+            {
+                const std::string label = track < m_Session.TrackCount() ? TrackLabel(track) + ": " : std::string();
+                RenderChanged(label + what);
+            });
+        };
         return card;
+    }
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildRollTools()
+    {
+        // The Piano Roll's own tools: Draw mode, the grid, fit, undo / redo; then what the mouse does.
+        auto row = Box(UIOrientation::Horizontal, "StudioRollTools");
+        auto draw = ToolButton("Draw", "lucide:pencil", "Draw mode (B): a click on the empty roll draws a note, dragging right sets its length. "
+                                                        "Without it, double-click draws.", false,
+                               [this]() { m_PianoRoll->DrawMode = !m_PianoRoll->DrawMode; m_Context.RequestRedraw(); });
+        SyncVariant(draw, [this]() { return m_PianoRoll->DrawMode ? "on" : ""; });
+
+        // The grid notes snap to (Ableton's and LMMS's choices; Alt while dragging leaves it).
+        static const std::vector<std::pair<std::string, double>> kGrids = {
+            { "Bar", 4.0 }, { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/32", 0.125 }, { "Off", 0.0 }
+        };
+        std::vector<std::string> names;
+        int selected = 3;
+        for (size_t i = 0; i < kGrids.size(); ++i)
+        {
+            names.push_back(kGrids[i].first);
+            if (kGrids[i].second == m_PianoRoll->GridBeats)
+                selected = static_cast<int>(i);
+        }
+        auto grid = MakeUI<NoxUI::UIDropdown>(&m_Context, names, selected, [this](int choice)
+        {
+            if (choice >= 0 && static_cast<size_t>(choice) < kGrids.size())
+                m_PianoRoll->GridBeats = kGrids[static_cast<size_t>(choice)].second;
+            m_Context.RequestRedraw();
+        });
+        grid->StyleVariant = "inset";
+        grid->StyleClasses = { "StudioRollGrid" };
+        grid->WidthMode = UISizeMode::Auto;
+        grid->VAlign = UIAlignment::Center;
+        grid->Tooltip = "Grid: notes start, end and move on it (1/16 = a sixteenth note). Hold Alt while dragging to leave it.";
+        auto gridLabel = Text("Grid", "StudioRollLabel");
+
+        auto fit = ToolButton("Fit", "lucide:scan", "Fit: the whole song across, the track's notes in view", true,
+                              [this]() { m_PianoRoll->FitView(); m_Context.RequestRedraw(); });
+        auto undo = ToolButton("Undo", "lucide:undo-2", "Undo (Ctrl+Z)", true, [this]() { Undo(); });
+        auto redo = ToolButton("Redo", "lucide:redo-2", "Redo (Ctrl+Y)", true, [this]() { Redo(); });
+        {
+            NoxUI::UIButton* undoRaw = undo.get();
+            NoxUI::UIButton* redoRaw = redo.get();
+            NoxUI::AppendSync(*undo, [this, undoRaw, redoRaw]()
+            {
+                std::string u = m_Session.CanUndo() ? "Undo " + m_Session.UndoName() + " (Ctrl+Z)" : std::string("Nothing to undo");
+                if (undoRaw->Tooltip != u)
+                    undoRaw->Tooltip = std::move(u);
+                std::string r = m_Session.CanRedo() ? "Redo " + m_Session.RedoName() + " (Ctrl+Y)" : std::string("Nothing to redo");
+                if (redoRaw->Tooltip != r)
+                    redoRaw->Tooltip = std::move(r);
+            });
+        }
+        row->AddChild(Group("ToolGroup", { draw }));
+        row->AddChild(Group("ToolGroup", { gridLabel, grid }));
+        row->AddChild(Group("ToolGroup", { fit }));
+        row->AddChild(Group("ToolGroup", { undo, redo }));
+        row->AddChild(Filler());
+        auto hint = Text("", "StudioRollHint");
+        {
+            NoxUI::UILabel* raw = hint.get();
+            NoxUI::AppendSync(*hint, [this, raw]()
+            {
+                const size_t n = m_PianoRoll->SelectedCount();
+                std::string t = n > 0 ? std::to_string(n) + (n == 1 ? " note selected: drag it, Delete removes, Ctrl+D duplicates, Up / Down a key"
+                                                                     : " notes selected: drag them, Delete removes, Ctrl+D duplicates, Up / Down a key")
+                                      : std::string("Drag on the empty roll to select with a box; right-click a note to delete it");
+                if (raw->Text != t)
+                    raw->Text = std::move(t);
+            });
+        }
+        row->AddChild(hint);
+        return row;
     }
 
     Ref<NoxUI::UIElement> StudioWindow::BuildToolStrip()
@@ -566,6 +718,7 @@ namespace NoxStudio
             if (std::abs(bpm - m_Session.Song().Tempo) < 0.01)
                 return;
             m_Session.SetTempo(bpm);
+            m_Session.Commit("Change Tempo");
             const double seconds = m_Session.RenderStems();
             ++m_SongRevision;
             char text[96];
@@ -653,7 +806,9 @@ namespace NoxStudio
                                             : std::function<float()>([this, t]() { return t < m_Session.TrackCount() ? m_Session.Track(t).GainDb : 0.0f; });
         std::function<void(float)> set = master ? std::function<void(float)>([this](float db) { m_Session.SetMasterDb(db); })
                                                 : std::function<void(float)>([this, t](float db) { m_Session.SetGainDb(t, db); });
+        const std::string gainStep = master ? "Change Master" : "Change Gain";
         auto fader = MakeUI<StudioFader>(get, set);
+        fader->OnCommitted = [this, gainStep]() { Commit(gainStep); };
         fader->StyleClasses = { "StudioFaderSize" };
         meterRow->AddChild(fader);
         strip->AddChild(meterRow);
@@ -669,6 +824,7 @@ namespace NoxStudio
         value->WidthMode = UISizeMode::Fill;
         value->Tooltip = "Gain in dB: click to type a value, or drag";
         value->OnChanged = set;
+        value->OnCommitted = [this, gainStep](float) { Commit(gainStep); };
         {
             NoxUI::UIDragScalar* raw = value.get();
             NoxUI::AppendSync(*value, [raw, get]()
@@ -699,6 +855,7 @@ namespace NoxStudio
             pan->WidthMode = UISizeMode::Fill;
             pan->Tooltip = "Pan: -1 left, 0 centre, 1 right (equal power). Drag, or click to type";
             pan->OnChanged = [this, t](float p) { m_Session.SetPan(t, p); };
+            pan->OnCommitted = [this](float) { Commit("Change Pan"); };
             NoxUI::UIDragScalar* panRaw = pan.get();
             NoxUI::AppendSync(*pan, [this, panRaw, t]()
             {
@@ -706,7 +863,12 @@ namespace NoxStudio
                     panRaw->Value = m_Session.Track(t).Pan;
             });
             toggles->AddChild(pan);
-            auto mute = ToolButton("M", nullptr, "Mute this track", false, [this, t]() { m_Session.SetMute(t, !m_Session.Track(t).Mute); });
+            auto mute = ToolButton("M", nullptr, "Mute this track", false, [this, t]()
+            {
+                const bool mute = !m_Session.Track(t).Mute;
+                m_Session.SetMute(t, mute);
+                Commit(mute ? "Mute" : "Unmute");
+            });
             mute->StyleClasses = { "StudioStripToggle" };
             SyncVariant(mute, [this, t]() { return t < m_Session.TrackCount() && m_Session.Track(t).Mute ? "danger" : ""; });
             const uint32_t slot = static_cast<uint32_t>(t);
@@ -823,15 +985,16 @@ namespace NoxStudio
         if (!hasTrack)
         {
             m_PanelHint->Text = "shows the node you clicked";
-            auto empty = Text("Open a song (File > Open Demo), then click a Note Clip or an instrument in the graph.", "StudioEmpty");
+            auto empty = Text("Open a song (File > Open Demo) or start one (File > New Song), then click a Note Clip or an instrument in the graph.",
+                              "StudioEmpty");
             empty->HAlign = UIAlignment::Center;
             m_PanelHost->AddChild(empty);
         }
         else if (m_PanelTab == PanelTab::PianoRoll)
         {
-            m_PanelHint->Text = "the clip's notes (read only: editing notes is the next step)";
+            m_PanelHint->Text = "the clip's notes \xC2\xB7 Ctrl+Z undo, Ctrl+Y redo";
             m_PianoRoll->SetTrack(m_PanelTrack);
-            m_PianoRoll->SongRevision = m_SongRevision;
+            m_PanelHost->AddChild(BuildRollTools());
             m_PanelHost->AddChild(m_PianoRoll);
         }
         else
@@ -904,6 +1067,7 @@ namespace NoxStudio
             auto reset = ToolButton("Reset", "lucide:rotate-ccw", "Put every dial back to the instrument's own value", true, [this, track]()
             {
                 m_Session.ResetDials(track);
+                m_Session.Commit("Reset Dials");
                 m_Graph->ExternalRevision++;
                 m_Context.Defer([this, track]() { RenderChanged(TrackLabel(track) + ": dials reset"); });
             });
@@ -946,6 +1110,7 @@ namespace NoxStudio
                 {
                     m_Context.Defer([this, track, label, v]()
                     {
+                        Commit("Change " + label);
                         char text[64];
                         std::snprintf(text, sizeof(text), " %.3g", v);
                         RenderChanged(TrackLabel(track) + ": " + label + text);
@@ -1082,14 +1247,15 @@ namespace NoxStudio
             if (track >= m_Session.TrackCount())
                 return;
             m_Session.SetInstrument(track, instrument);
+            m_Session.Commit("Change Instrument");
             m_Graph->Rebuild(false);
             RenderChanged(TrackLabel(track) + ": " + instrument);
         });
     }
 
-    void StudioWindow::RenderChanged(const std::string& what)
+    void StudioWindow::RenderChanged(const std::string& what, bool force)
     {
-        if (!m_Session.StemsOutOfDate())
+        if (!force && !m_Session.StemsOutOfDate())
             return;
         const double seconds = m_Session.RenderStems();
         ++m_SongRevision;
@@ -1099,6 +1265,116 @@ namespace NoxStudio
         SetStatus(what + text);
     }
 
+    void StudioWindow::Commit(const std::string& what)
+    {
+        m_Session.Commit(what);
+    }
+
+    void StudioWindow::NewSong()
+    {
+        m_Context.Defer([this]()
+        {
+            m_Player.Stop();
+            m_Session.NewSong();
+            SongChanged("New Song", m_Session.RenderStems());
+            ShowPanel(PanelTab::PianoRoll, 0);
+            SetStatus("New Song: double-click the Piano Roll to draw a note (or press B for Draw mode); Song > Add Track for more tracks");
+        });
+    }
+
+    void StudioWindow::Undo()
+    {
+        m_Context.Defer([this]()
+        {
+            if (!m_Session.CanUndo())
+            {
+                SetStatus("Nothing to undo");
+                return;
+            }
+            const std::string name = m_Session.UndoName();
+            m_Session.Undo();
+            HistoryStepped("Undo " + name);
+        });
+    }
+
+    void StudioWindow::Redo()
+    {
+        m_Context.Defer([this]()
+        {
+            if (!m_Session.CanRedo())
+            {
+                SetStatus("Nothing to redo");
+                return;
+            }
+            const std::string name = m_Session.RedoName();
+            m_Session.Redo();
+            HistoryStepped("Redo " + name);
+        });
+    }
+
+    void StudioWindow::HistoryStepped(const std::string& what)
+    {
+        // The song went back (or forward) to a committed state: the views show it, the tracks whose sound differs render again.
+        const bool tracksChanged = m_Session.TracksRevision() != m_TracksSeen;
+        if (tracksChanged)
+            TracksChanged();
+        else
+            m_Graph->Rebuild(false);
+        m_Graph->ExternalRevision++;
+        if (tracksChanged || m_Session.StemsOutOfDate())
+            RenderChanged(what, true);
+        else
+        {
+            ++m_SongRevision;
+            SetStatus(what);
+        }
+        m_Context.RequestRedraw();
+    }
+
+    void StudioWindow::TracksChanged()
+    {
+        m_TracksSeen = m_Session.TracksRevision();
+        for (MeterState& m : m_TrackMeters)
+            m = {};
+        RebuildMixer();
+        m_Graph->Rebuild(false);
+        m_PianoRoll->SetTrack(-1); // (the track at its index may be another one now: shown and fitted again)
+        if (m_PanelTrack >= static_cast<int>(m_Session.TrackCount()))
+            m_PanelTrack = static_cast<int>(m_Session.TrackCount()) - 1;
+        m_Context.RequestRedraw();
+    }
+
+    void StudioWindow::AddTrack(const std::string& instrument)
+    {
+        m_Context.Defer([this, instrument]()
+        {
+            const int track = m_Session.AddTrack(instrument);
+            if (track < 0)
+            {
+                SetStatus("Could not add a track: a song has at most " + std::to_string(StudioPlayer::kMaxTracks) + " tracks", true);
+                return;
+            }
+            m_Session.Commit("Add Track");
+            TracksChanged();
+            RenderChanged("Added " + TrackLabel(static_cast<size_t>(track)) + " (" + instrument + ")", true);
+            ShowPanel(PanelTab::PianoRoll, track);
+        });
+    }
+
+    void StudioWindow::DeleteTrack(size_t track)
+    {
+        m_Context.Defer([this, track]()
+        {
+            if (track >= m_Session.TrackCount())
+                return;
+            const std::string label = TrackLabel(track);
+            m_Session.DeleteTrack(track);
+            m_Session.Commit("Delete Track");
+            TracksChanged();
+            RenderChanged("Deleted " + label + " (Ctrl+Z brings it back)", true);
+        });
+    }
+
     void StudioWindow::SongChanged(const std::string& what, double renderSeconds)
     {
         ++m_SongRevision;
@@ -1106,6 +1382,8 @@ namespace NoxStudio
         for (MeterState& m : m_TrackMeters)
             m = {};
         RebuildMixer();
+        m_TracksSeen = m_Session.TracksRevision();
+        m_PianoRoll->SetTrack(-1); // (the same track index of another song: fitted again)
         m_PanelTrack = m_Session.TrackCount() > 0 ? 0 : -1;
         m_PanelTab = PanelTab::Instrument;
         char text[256];
@@ -1193,6 +1471,27 @@ namespace NoxStudio
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::F))
         {
             m_Graph->FitAll();
+            m_Context.RequestRedraw();
+            return true;
+        }
+        const bool shift = (mods & NoxUI::UIMod::Shift) != 0;
+        if (ctrl && !shift && uiKey == static_cast<int>(NoxUI::UIKey::Z))
+        {
+            Undo();
+            return true;
+        }
+        if (ctrl && (uiKey == static_cast<int>(NoxUI::UIKey::Y) || (shift && uiKey == static_cast<int>(NoxUI::UIKey::Z))))
+        {
+            Redo();
+            return true;
+        }
+        if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::N))
+        {
+            NewSong();
+            return true;
+        }
+        if (m_PanelTab == PanelTab::PianoRoll && m_PianoRoll->Track() >= 0 && m_PianoRoll->HandleKey(uiKey, mods))
+        {
             m_Context.RequestRedraw();
             return true;
         }

@@ -12,6 +12,27 @@ namespace NoxStudio
     namespace
     {
         float DbToGain(float db) { return std::pow(10.0f, db / 20.0f); }
+
+        bool SameNotes(const std::vector<NoxAudio::MusicNote>& a, const std::vector<NoxAudio::MusicNote>& b)
+        {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (a[i].Start != b[i].Start || a[i].Length != b[i].Length || a[i].Key != b[i].Key || a[i].Velocity != b[i].Velocity)
+                    return false;
+            return true;
+        }
+
+        // What the track sounds like (a change renders its stem again); the mix (gain, pan, mute) is applied live.
+        bool SameSound(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
+        {
+            return a.Instrument == b.Instrument && a.Drums == b.Drums && SameNotes(a.Notes, b.Notes);
+        }
+
+        bool SameTrack(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
+        {
+            return SameSound(a, b) && a.Name == b.Name && a.GainDb == b.GainDb && a.Pan == b.Pan && a.Mute == b.Mute;
+        }
     }
 
     StudioSession::StudioSession(StudioPlayer& player)
@@ -65,6 +86,183 @@ namespace NoxStudio
         ApplyAllMix();
         m_Player.SetStems({}, 0, 1);
         m_LengthFrames = 0;
+        m_Undo.clear();
+        m_Redo.clear();
+        m_Committed = Capture();
+        ++m_EditRevision;
+        ++m_TracksRevision;
+    }
+
+    // ---- Editing ----------------------------------------------------------------------------------------------------------
+
+    void StudioSession::SetNotes(size_t track, std::vector<NoxAudio::MusicNote> notes)
+    {
+        if (track >= m_Song.Tracks.size())
+            return;
+        for (NoxAudio::MusicNote& n : notes)
+        {
+            n.Start = std::max(0.0, n.Start);
+            n.Length = std::max(1.0 / 64.0, n.Length);
+            n.Key = std::clamp(n.Key, 0, 127);
+            n.Velocity = std::clamp(n.Velocity, 0.0f, 1.0f);
+        }
+        std::stable_sort(notes.begin(), notes.end(), [](const NoxAudio::MusicNote& a, const NoxAudio::MusicNote& b)
+        {
+            return a.Start != b.Start ? a.Start < b.Start : a.Key < b.Key;
+        });
+        if (SameNotes(notes, m_Song.Tracks[track].Notes))
+            return;
+        m_Song.Tracks[track].Notes = std::move(notes);
+        m_StemDirty[track] = true;
+        ++m_EditRevision;
+    }
+
+    void StudioSession::NewSong()
+    {
+        NoxAudio::MusicSong song;
+        song.Name = "New Song";
+        song.Tempo = 120.0;
+        NoxAudio::MusicTrack lead;
+        lead.Name = "Lead";
+        lead.Instrument = "Square Lead";
+        song.Tracks.push_back(std::move(lead));
+        SetSong(std::move(song));
+        m_SourceName = "New Song";
+    }
+
+    void StudioSession::ResizeTracks()
+    {
+        const size_t count = m_Song.Tracks.size();
+        m_Stems.resize(count);
+        m_StemDirty.resize(count, true);
+        m_Dials.resize(count);
+    }
+
+    int StudioSession::AddTrack(const std::string& instrument)
+    {
+        if (m_Song.Tracks.size() >= StudioPlayer::kMaxTracks)
+            return -1;
+        NoxAudio::MusicTrack track;
+        track.Name = "Track " + std::to_string(m_Song.Tracks.size() + 1);
+        track.Instrument = instrument;
+        track.Drums = instrument == kDrumKit;
+        m_Song.Tracks.push_back(std::move(track));
+        ResizeTracks();
+        const size_t index = m_Song.Tracks.size() - 1;
+        m_StemDirty[index] = true;
+        m_Stems[index] = nullptr;
+        DefaultDials(index);
+        m_Player.Track(static_cast<uint32_t>(index)).Solo.store(false);
+        ApplyMix(index);
+        ++m_EditRevision;
+        ++m_TracksRevision;
+        return static_cast<int>(index);
+    }
+
+    void StudioSession::DeleteTrack(size_t track)
+    {
+        if (track >= m_Song.Tracks.size())
+            return;
+        // The solo switches follow their tracks; the tracks after it render again (a voice's seed depends on its track's index).
+        const size_t count = m_Song.Tracks.size();
+        for (size_t t = track; t + 1 < count && t + 1 < StudioPlayer::kMaxTracks; ++t)
+            m_Player.Track(static_cast<uint32_t>(t)).Solo.store(m_Player.Track(static_cast<uint32_t>(t + 1)).Solo.load());
+        if (count - 1 < StudioPlayer::kMaxTracks)
+            m_Player.Track(static_cast<uint32_t>(count - 1)).Solo.store(false);
+        m_Song.Tracks.erase(m_Song.Tracks.begin() + static_cast<std::ptrdiff_t>(track));
+        m_Dials.erase(m_Dials.begin() + static_cast<std::ptrdiff_t>(track));
+        m_Stems.erase(m_Stems.begin() + static_cast<std::ptrdiff_t>(track));
+        m_StemDirty.erase(m_StemDirty.begin() + static_cast<std::ptrdiff_t>(track));
+        for (size_t t = track; t < m_StemDirty.size(); ++t)
+            m_StemDirty[t] = true;
+        ApplyAllMix();
+        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())));
+        ++m_EditRevision;
+        ++m_TracksRevision;
+    }
+
+    StudioSession::Snapshot StudioSession::Capture() const { return Snapshot{ m_Song, m_Dials, m_MasterDb }; }
+
+    bool StudioSession::HasUncommittedChange() const
+    {
+        const Snapshot& c = m_Committed;
+        if (c.MasterDb != m_MasterDb || c.Dials != m_Dials || c.Song.Tempo != m_Song.Tempo || c.Song.Name != m_Song.Name ||
+            c.Song.Tracks.size() != m_Song.Tracks.size())
+            return true;
+        for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
+            if (!SameTrack(c.Song.Tracks[t], m_Song.Tracks[t]))
+                return true;
+        return false;
+    }
+
+    void StudioSession::Commit(const std::string& what)
+    {
+        if (!HasUncommittedChange())
+            return;
+        m_Undo.push_back(Step{ what, std::move(m_Committed) });
+        if (m_Undo.size() > kMaxUndoSteps)
+            m_Undo.erase(m_Undo.begin());
+        m_Redo.clear();
+        m_Committed = Capture();
+    }
+
+    std::string StudioSession::UndoName() const
+    {
+        if (HasUncommittedChange())
+            return "Change";
+        return m_Undo.empty() ? std::string() : m_Undo.back().What;
+    }
+
+    void StudioSession::Restore(const Snapshot& state)
+    {
+        const bool sameTracks = state.Song.Tracks.size() == m_Song.Tracks.size();
+        const bool sameTempo = state.Song.Tempo == m_Song.Tempo;
+        std::vector<bool> dirty(state.Song.Tracks.size(), true);
+        if (sameTracks && sameTempo)
+            for (size_t t = 0; t < dirty.size(); ++t)
+                dirty[t] = !SameSound(state.Song.Tracks[t], m_Song.Tracks[t]) || state.Dials[t] != m_Dials[t] || m_StemDirty[t];
+        m_Song = state.Song;
+        m_Dials = state.Dials;
+        ResizeTracks();
+        for (size_t t = 0; t < dirty.size(); ++t)
+            if (dirty[t])
+            {
+                m_StemDirty[t] = true;
+                m_Stems[t] = nullptr;
+            }
+        for (size_t t = m_Song.Tracks.size(); t < StudioPlayer::kMaxTracks; ++t)
+            m_Player.Track(static_cast<uint32_t>(t)).Solo.store(false);
+        SetMasterDb(state.MasterDb);
+        ApplyAllMix();
+        ++m_EditRevision;
+        if (!sameTracks)
+            ++m_TracksRevision;
+    }
+
+    bool StudioSession::Undo()
+    {
+        Commit("Change"); // (a change not committed yet is the step undone)
+        if (m_Undo.empty())
+            return false;
+        Step step = std::move(m_Undo.back());
+        m_Undo.pop_back();
+        m_Redo.push_back(Step{ step.What, Capture() });
+        Restore(step.State);
+        m_Committed = std::move(step.State);
+        return true;
+    }
+
+    bool StudioSession::Redo()
+    {
+        Commit("Change"); // (a change made after an undo starts a new history: nothing to redo then)
+        if (m_Redo.empty())
+            return false;
+        Step step = std::move(m_Redo.back());
+        m_Redo.pop_back();
+        m_Undo.push_back(Step{ step.What, Capture() });
+        Restore(step.State);
+        m_Committed = std::move(step.State);
+        return true;
     }
 
     void StudioSession::ApplyMix(size_t track)

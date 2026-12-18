@@ -46,12 +46,18 @@ namespace NoxStudio
         void ExportWav(const std::filesystem::path& path);
         void ExportMidi(const std::filesystem::path& path);
 
-        // A key the UI did not take: Space play / pause, Home back to the start, Ctrl+O open MIDI, Ctrl+E export WAV, F fit the
-        // graph. True when it was one of these.
+        // A key the UI did not take: Space play / pause, Home back to the start, Ctrl+O open MIDI, Ctrl+E export WAV, Ctrl+N new song,
+        // Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, F fit the graph; with the Piano Roll open, its keys (StudioPianoRoll.h). True when
+        // it was one of these.
         bool HandleKey(int uiKey, uint16_t mods);
 
         void TogglePlay();
         void GoToStart();
+        void NewSong();
+        void Undo();
+        void Redo();
+        void AddTrack(const std::string& instrument);
+        void DeleteTrack(size_t track);
         void SetStatus(std::string text, bool error = false);
         const std::string& Status() const { return m_Status; }
 
@@ -85,7 +91,13 @@ namespace NoxStudio
         void RebuildMixer();
         void SongChanged(const std::string& what, double renderSeconds);
         void SetInstrument(size_t track, const std::string& instrument);
-        void RenderChanged(const std::string& what);
+        // Renders the tracks whose sound changed (all of them with force: also hands a changed track list to the player).
+        void RenderChanged(const std::string& what, bool force = false);
+        void HistoryStepped(const std::string& what);
+        // A finished change: one undo step named `what` (StudioSession::Commit).
+        void Commit(const std::string& what);
+        void TracksChanged();
+        NoxUI::Ref<NoxUI::UIElement> BuildRollTools();
         void PollMeters();
         std::string TrackLabel(size_t track) const;
 
@@ -110,6 +122,7 @@ namespace NoxStudio
         std::string m_Status;
         bool m_StatusError = false;
         uint64_t m_SongRevision = 1;
+        uint64_t m_TracksSeen = 0; // (the session's TracksRevision the mixer and graph were built for)
 
         std::array<MeterState, StudioPlayer::kMaxTracks> m_TrackMeters{};
         MeterState m_MasterMeter;

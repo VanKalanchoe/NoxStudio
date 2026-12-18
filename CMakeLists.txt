@@ -88,6 +88,8 @@ if(NOXSTUDIO_BUILD_APP)
         src/App/StudioGraph.cpp
         src/App/StudioPanels.h
         src/App/StudioPanels.cpp
+        src/App/StudioPianoRoll.h
+        src/App/StudioPianoRoll.cpp
     )
     target_link_libraries(NoxStudio PRIVATE NoxStudioCore NoxUI::Core NoxUI::SDL3 NoxUI::NoxRHI NoxRHI::RenderGraph)
     set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_STARTUP_PROJECT NoxStudio)

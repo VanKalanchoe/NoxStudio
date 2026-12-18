@@ -262,6 +262,109 @@ namespace
         session.SetMasterDb(0.0f);
     }
 
+    void TestEditingAndUndo()
+    {
+        std::printf("[Test] note editing, tracks, undo and redo ...\n");
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+        CHECK(session.LoadDemo("Korobeiniki", error));
+        session.RenderStems();
+        CHECK(!session.CanUndo() && !session.CanRedo());
+        const std::vector<float> original = MixAll(player, session.LengthFrames());
+        const std::vector<NoxAudio::MusicNote> notes = session.Track(0).Notes;
+
+        // Move the first note up a semitone: the lead renders again and sounds different.
+        std::vector<NoxAudio::MusicNote> edited = notes;
+        edited[0].Key += 1;
+        session.SetNotes(0, edited);
+        CHECK(session.StemsOutOfDate());
+        session.Commit("Move Notes");
+        CHECK(session.CanUndo() && session.UndoName() == "Move Notes");
+        session.RenderStems();
+        const std::vector<float> moved = MixAll(player, session.LengthFrames());
+        CHECK(MaxDifference(original, moved, std::min(original.size(), moved.size())) > 1e-3f);
+
+        // Undo: the notes and the sound exactly as before; redo: the edit again.
+        CHECK(session.Undo());
+        CHECK(session.Track(0).Notes.size() == notes.size() && session.Track(0).Notes[0].Key == notes[0].Key);
+        CHECK(session.StemsOutOfDate());
+        session.RenderStems();
+        const std::vector<float> undone = MixAll(player, session.LengthFrames());
+        CHECK(undone.size() == original.size() && MaxDifference(original, undone, original.size()) < 1e-6f);
+        CHECK(session.CanRedo() && session.RedoName() == "Move Notes");
+        CHECK(session.Redo());
+        CHECK(session.Track(0).Notes[0].Key == notes[0].Key + 1);
+        CHECK(session.Undo());
+
+        // Notes come back sorted and inside the limits.
+        std::vector<NoxAudio::MusicNote> messy = notes;
+        messy.push_back({ -2.0, 0.0, 200, 3.0f });
+        session.SetNotes(0, messy);
+        const NoxAudio::MusicNote* fixedNote = nullptr;
+        for (const NoxAudio::MusicNote& n : session.Track(0).Notes)
+            if (n.Key == 127)
+                fixedNote = &n;
+        CHECK(fixedNote && fixedNote->Start == 0.0 && fixedNote->Length > 0.0 && fixedNote->Velocity == 1.0f);
+        for (size_t i = 1; i < session.Track(0).Notes.size(); ++i)
+            CHECK(session.Track(0).Notes[i - 1].Start <= session.Track(0).Notes[i].Start);
+        // Not committed yet: Undo takes it back as one step.
+        CHECK(session.UndoName() == "Change");
+        CHECK(session.Undo());
+        CHECK(session.Track(0).Notes.size() == notes.size());
+
+        // Gain, mute, instrument, dials, tempo and the master are steps too; solo is not.
+        const float bassGain = session.Track(1).GainDb;
+        session.SetGainDb(1, -12.0f);
+        session.Commit("Bass Gain");
+        session.SetInstrument(0, "Flute");
+        session.SetDial(0, 0, 0.3f);
+        session.Commit("Lead Instrument");
+        session.SetTempo(100.0);
+        session.Commit("Tempo");
+        session.SetSolo(2, true);
+        CHECK(session.Undo() && session.Song().Tempo == 140.0);
+        CHECK(session.Undo() && session.Track(0).Instrument == "Square Lead" && session.DialValues(0).size() == 4);
+        CHECK(session.Undo() && session.Track(1).GainDb == bassGain);
+        CHECK(!session.Undo());
+        CHECK(session.AnySolo());
+        session.SetSolo(2, false);
+        // A change after an undo clears what could be redone.
+        CHECK(session.CanRedo());
+        session.SetMute(0, true);
+        session.Commit("Mute");
+        CHECK(!session.CanRedo());
+
+        // Tracks: add, delete, undo brings the deleted one back with its notes.
+        const size_t count = session.TrackCount();
+        const int added = session.AddTrack("Glass Bell");
+        CHECK(added == static_cast<int>(count) && session.TrackCount() == count + 1 && session.DialValues(count).size() == 2);
+        session.Commit("Add Track");
+        const uint64_t tracksBefore = session.TracksRevision();
+        session.DeleteTrack(0);
+        session.Commit("Delete Track");
+        CHECK(session.TrackCount() == count && session.TracksRevision() != tracksBefore);
+        CHECK(session.Undo());
+        CHECK(session.TrackCount() == count + 1 && session.Track(0).Notes.size() == notes.size() && session.Track(0).Mute);
+        session.RenderStems();
+        CHECK(!session.StemsOutOfDate());
+
+        // A new song: one empty Square Lead track; nothing to undo.
+        session.NewSong();
+        CHECK(session.TrackCount() == 1 && session.Track(0).Notes.empty() && session.Track(0).Instrument == "Square Lead");
+        CHECK(!session.CanUndo());
+        session.RenderStems();
+        session.SetNotes(0, { { 0.0, 1.0, 60, 0.8f }, { 1.0, 1.0, 64, 0.8f } });
+        session.Commit("Draw Notes");
+        session.RenderStems();
+        CHECK(session.LengthFrames() > 0);
+        const std::vector<float> drawn = MixAll(player, session.LengthFrames());
+        float peak = 0.0f;
+        for (float v : drawn)
+            peak = std::max(peak, std::fabs(v));
+        CHECK(peak > 0.01f);
+    }
+
     void TestExport()
     {
         std::printf("[Test] WAV and MIDI export ...\n");
@@ -303,6 +406,7 @@ int main()
     TestPlayhead();
     TestTempoAndInstrument();
     TestDialsAndMaster();
+    TestEditingAndUndo();
     TestExport();
     if (g_Failures == 0)
     {

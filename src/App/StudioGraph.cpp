@@ -646,6 +646,8 @@ namespace NoxStudio
             return true;
         case HitKind::Mute:
             m_Session.SetMute(static_cast<size_t>(hit->Index), !m_Session.Track(static_cast<size_t>(hit->Index)).Mute);
+            if (OnMixCommitted)
+                OnMixCommitted(m_Session.Track(static_cast<size_t>(hit->Index)).Mute ? "Mute" : "Unmute");
             return true;
         case HitKind::Solo:
             m_Session.SetSolo(static_cast<size_t>(hit->Index), !m_Player.Track(static_cast<uint32_t>(hit->Index)).Solo.load());
@@ -654,6 +656,8 @@ namespace NoxStudio
             if (ctrl)
             {
                 m_Session.SetGainDb(static_cast<size_t>(hit->Index), 0.0f);
+                if (OnMixCommitted)
+                    OnMixCommitted("Change Gain");
                 return true;
             }
             m_Drag = Drag::Slider;
@@ -752,6 +756,8 @@ namespace NoxStudio
             return false;
         if (m_Drag == Drag::Dial && m_DragNode >= 0 && OnDialCommitted)
             OnDialCommitted(static_cast<size_t>(m_Nodes[static_cast<size_t>(m_DragNode)].Track));
+        if (m_Drag == Drag::Slider && OnMixCommitted)
+            OnMixCommitted("Change Gain");
         m_Drag = Drag::None;
         m_DragNode = -1;
         m_DragIndex = -1;

@@ -69,11 +69,53 @@ namespace NoxStudio
         void SetMasterDb(float db);
         float MasterDb() const { return m_MasterDb; }
 
+        // ---- Editing ----
+        // A track's notes, replaced (the Piano Roll's edits): sorted by start, keys 0..127, lengths of at least 1/64 beat, start at 0 or
+        // later. The track's stem is out of date then.
+        void SetNotes(size_t track, std::vector<NoxAudio::MusicNote> notes);
+        // A new song: 120 BPM, one Square Lead track and no notes (draw them in the Piano Roll).
+        void NewSong();
+        // A track with that instrument at the end (its index; -1 when the player's kMaxTracks are used), or one removed.
+        int AddTrack(const std::string& instrument);
+        void DeleteTrack(size_t track);
+
+        // Undo / Redo, as Unreal's transactions: Commit(what) after each finished change (a drag let go, a click, a typed value)
+        // makes it one step; the steps keep the whole song (notes, instruments, dials, tempo, gain, pan, mute, the master, the
+        // tracks). Solo is how you listen, not part of the song, and is not undone. A new or opened song clears the history.
+        void Commit(const std::string& what);
+        bool CanUndo() const { return !m_Undo.empty() || HasUncommittedChange(); }
+        bool CanRedo() const { return !m_Redo.empty(); }
+        std::string UndoName() const;
+        std::string RedoName() const { return m_Redo.empty() ? std::string() : m_Redo.back().What; }
+        // The song as it was before the last step (or after the undone one). The changed tracks' stems are out of date (render
+        // them, RenderStems). False when there was nothing to undo / redo.
+        bool Undo();
+        bool Redo();
+        // Bumped when the song's content changed by an edit, undo or redo (views draw again); TracksRevision when tracks were added or
+        // removed (the window builds its mixer strips and graph again).
+        uint64_t EditRevision() const { return m_EditRevision; }
+        uint64_t TracksRevision() const { return m_TracksRevision; }
+
         // Export what is heard (Gain / Pan / Mute / Solo, the master): a 16-bit stereo WAV; or the notes as a Standard MIDI file.
         bool ExportWav(const std::filesystem::path& path, std::string& outError, float* outPeak = nullptr);
         bool ExportMidi(const std::filesystem::path& path, std::string& outError);
 
     private:
+        struct Snapshot
+        {
+            NoxAudio::MusicSong Song;
+            std::vector<std::vector<float>> Dials;
+            float MasterDb = 0.0f;
+        };
+        struct Step
+        {
+            std::string What;
+            Snapshot State; // (undo: the song before the step; redo: after it)
+        };
+        Snapshot Capture() const;
+        void Restore(const Snapshot& state);
+        bool HasUncommittedChange() const;
+        void ResizeTracks();
         void ApplyMix(size_t track);
         void ApplyAllMix();
         void DefaultDials(size_t track);
@@ -87,5 +129,11 @@ namespace NoxStudio
         std::vector<std::string> m_Warnings;
         uint64_t m_LengthFrames = 0;
         float m_MasterDb = 0.0f;
+        Snapshot m_Committed; // (the song at the last Commit)
+        std::vector<Step> m_Undo;
+        std::vector<Step> m_Redo;
+        uint64_t m_EditRevision = 1;
+        uint64_t m_TracksRevision = 1;
+        static constexpr size_t kMaxUndoSteps = 200;
     };
 }

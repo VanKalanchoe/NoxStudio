@@ -294,8 +294,15 @@ tokens:
   StudioDialBody: "#2D3343"
   StudioSliderFill: "#343A48"
   StudioSliderKnob: "#CAC8C1"
-  # The piano roll (src/App/StudioPanels.cpp): bar lines, the black keys' rows, the keys.
-  StudioRollBar: "#343A48"
+  # The piano roll (src/App/StudioPianoRoll.cpp): bar and beat lines, the black keys' rows, the ruler, the velocity lane, the
+  # shade past the song's end, the selection box, the selected notes' outline, the keys.
+  StudioRollBar: "#3A4152"
+  StudioRollBeat: "#2C3240"
+  StudioRollRuler: "#181C26"
+  StudioRollLane: "#242936"
+  StudioRollPastEnd: "#00000033"
+  StudioRollBox: "#FEFAEC1F"
+  StudioNoteSelected: "#FEFAEC"
   StudioRollBlackRow: "#00000022"
   StudioKeyWhite: "#CAC8C1"
   StudioKeyBlack: "#181C26"
@@ -2390,9 +2397,35 @@ styles:
     border_thickness: 0
     corner_radius: 0
     padding: 0
+  # The Piano Roll's sizes: a key's row, the keys' column, the ruler, the velocity lane (at most 35 % of the roll's height), how
+  # near a note's end the mouse resizes it.
   StudioPianoRoll:
     fill: "$Surface0"
     font_size: 11
+    row_height: 16
+    keys_width: 64
+    ruler_height: 22
+    velocity_height: 56
+    edge_grab: 6
+  # Its tool row: Draw, Grid, Fit, Undo / Redo, the hint.
+  StudioRollTools:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 0
+    padding: [6, 2]
+    gap: 10
+  StudioRollLabel:
+    font_size: 13
+    text_color: "$TextMuted"
+    padding: [6, 0]
+  ".StudioRollGrid":
+    width: 84
+    height: 30
+    font_size: 14
+  StudioRollHint:
+    font_size: 13
+    text_color: "$TextMuted"
+    padding: [10, 0]
   StudioEmpty:
     font_size: 15
     text_color: "$TextMuted"

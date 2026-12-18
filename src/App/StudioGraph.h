@@ -48,6 +48,8 @@ namespace NoxStudio
         // A dial moved (the stem is out of date) / was let go (render it now).
         std::function<void(size_t track)> OnDialChanged;
         std::function<void(size_t track)> OnDialCommitted;
+        // A finished change on the Mixer node (a slider let go, Ctrl+click 0 dB, Mute): one undo step.
+        std::function<void(const std::string& what)> OnMixCommitted;
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
         std::function<float(size_t track)> TrackLevel;
         // Bumped by the window when values change outside the graph (the panel's dials, the mixer card's faders).
