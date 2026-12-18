@@ -13,12 +13,14 @@
 namespace NoxStudio
 {
     // The song as a graph (concept D): On Play starts a Note Clip per track (the track's notes), each clip plays its track's
-    // instrument (a node with the instrument's dials, a light that glows while it plays and an arrow that folds it), the instruments
+    // instrument through a Notes wire (every note, so chords play) -- a node with Voices and Mode (how many notes sound at once), the
+    // instrument's dials, a light that glows while it plays and an arrow that folds it -- the instruments
     // go into the Mixer node (a dB slider, Mute and Solo per input) and the Mixer into the Output. The nodes and wires are built from
     // the open song: every value on them is the session's (dials) or the player's (gain, mute, solo), heard as it is changed.
     //
     // Drag a node's header or body to move it, the empty canvas to pan; the wheel zooms around the pointer. Click a node to select it
     // (the panel under the graph then shows it). Dials: drag up / down, Shift for finer steps, Ctrl+click for the instrument's value.
+    // Instrument nodes: Voices - / + (Ctrl+click: 8), Mode Poly / Mono / Legato (click one).
     // Sliders: drag, Shift for finer steps, Ctrl+click for 0 dB.
     class StudioGraphView final : public NoxUI::UIElement
     {
@@ -48,6 +50,8 @@ namespace NoxStudio
         // A dial moved (the stem is out of date) / was let go (render it now).
         std::function<void(size_t track)> OnDialChanged;
         std::function<void(size_t track)> OnDialCommitted;
+        // Voices or Mode changed on an instrument node (one undo step; the track's stem is out of date: render it).
+        std::function<void(size_t track, const std::string& what)> OnSoundCommitted;
         // A finished change on the Mixer node (a slider let go, Ctrl+click 0 dB, Mute): one undo step.
         std::function<void(const std::string& what)> OnMixCommitted;
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
@@ -73,7 +77,7 @@ namespace NoxStudio
             NoxUI::UIVec2 Position{ 0.0f, 0.0f }; // graph space (pixels at zoom 1), top-left
             bool Collapsed = false;
         };
-        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse };
+        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode };
         struct Hit
         {
             NoxUI::UIRect Rect;

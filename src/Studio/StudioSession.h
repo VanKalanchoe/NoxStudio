@@ -45,6 +45,10 @@ namespace NoxStudio
 
         // Changes that render the track (or every track) again.
         void SetInstrument(size_t track, const std::string& instrument);
+        // How many notes the track's instrument plays at once (1..NoxAudio::kMaxVoices; a note over it takes the voice NoxAudio
+        // chooses, fading the old one out) and its Mode (Poly; Mono / Legato play one voice). False when nothing changed.
+        bool SetVoices(size_t track, int32_t voices);
+        bool SetVoiceMode(size_t track, NoxAudio::VoiceMode mode);
         void SetTempo(double tempo);
 
         // The instruments a track can pick (the built-in ones; drum tracks play the chip kit).

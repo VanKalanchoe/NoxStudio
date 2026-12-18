@@ -10,8 +10,9 @@ plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
   key labelled Z on QWERTZ and AZERTY keyboards too), Song (Add Track > an instrument; Delete Track), Playback (Play / Pause Space, Stop, Go to Start Home, Loop), View (Fit
   Graph F, Piano Roll, Instrument Dials).
 - **The song's graph** (top): its tab (the song's name), a tool strip (Go to Start, Play / Pause, Stop, Loop, time, bar, Tempo,
-  Fit) and the nodes: **On Play** -> a **Note Clip** per track (its notes drawn small) -> the track's **instrument** node (Flute,
-  Square Lead, ... with up to four dials and a light that glows while it sounds) -> the **Mixer** node (a dB slider, M and S per
+  Fit) and the nodes: **On Play** -> a **Note Clip** per track (its notes drawn small) -> an orange **Notes** wire (every note, so
+  chords play) -> the track's **instrument** node (Flute, Square Lead, ... with **Voices** -/+ (how many notes sound at once, 1-32,
+  8 by default; Ctrl+click 8) and **Mode** Poly / Mono / Legato, up to four dials and a light that glows while it sounds) -> the **Mixer** node (a dB slider, M and S per
   track, as the Volume, Mute and Solo of NoxAudio's Mixer node; the slider's bottom, -80 dB, shows -inf dB and is silent) -> **Output**. Wheel: zoom; drag the empty canvas (or with the right / middle button): pan; drag a node: move it;
   dials: drag up / down, Shift finer, Ctrl+click back to the instrument's value; the arrow in a header folds the node.
 - **The panel of the node you clicked** (under the graph): a Note Clip shows its **Piano Roll** to edit its notes (below); an instrument shows its **dials, big** (the same values), an Instrument drop-down
@@ -23,7 +24,7 @@ plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
   engine's `.naudiograph`, `.nmixer`, `.ogg` and `.nsong` are planned.
 - The borders between the graph, its panel and the bottom row can be dragged.
 - **Undo / Redo** (as Unreal's transactions: one step per finished change -- a drag let go, a click, a typed value): notes,
-  dials, instrument, tempo, gain, pan, mute, added and deleted tracks; up to 200 steps. Solo is not undone (it is how you listen).
+  dials, instrument, Voices, Mode, tempo, gain, pan, mute, added and deleted tracks; up to 200 steps. Solo is not undone (it is how you listen).
   Opening a song or New Song starts a new history.
 
 ### Piano Roll
@@ -44,7 +45,8 @@ Live's and LMMS's piano rolls:
 An edit reaches the song when the mouse is let go; the track renders again (a few hundredths of a second for a demo track).
 
 Not built yet (the plan's next steps): a Step Sequencer and a Drum Kit node with dials (NoxAudio's Mixer node got
-its Volume (dB), Mute and Solo per input in NoxAudio `2004bc7`), presets and the flute drawing, saving a NoxStudio song file, the engine exports.
+its Volume (dB), Mute and Solo per input in NoxAudio `2004bc7`; its Note Clip / Instrument nodes and the Notes wire, polyphony,
+in `be09025`), presets and the flute drawing, saving a NoxStudio song file, the engine exports.
 
 ## How it plays
 
@@ -52,7 +54,11 @@ Each track is rendered once into a stereo *stem* with NoxAudio's `RenderSong` (`
 at unity gain and centre, with the same voices as in the whole song). The player (`src/Studio/StudioPlayer`) mixes the stems
 on the audio device's thread with each track's gain, pan, mute and solo, so those are heard at once; a new instrument or tempo
 renders the stems again. A dial sets an input pin of the instrument's graph (e.g. the Flute node's Breath Noise); the track is
-rendered with that graph, so what the dial does is what NoxAudio plays. Export WAV mixes the same way, so the file is what you hear. `NoxStudioTests` checks that the mixed
+rendered with that graph, so what the dial does is what NoxAudio plays. Every note is its own voice of the instrument, so chords
+play; the track's Voices limit how many sound at once (ringing release tails count): a note over it takes a voice over as
+NoxAudio's Instrument node does (the voice playing the same key, else the oldest released one, else the oldest that is not the
+lowest or highest held note) and the old note fades out in 5 ms. Mono plays one voice (each note a new attack), Legato one voice
+that glides to a note started while another is held. Export WAV mixes the same way, so the file is what you hear. `NoxStudioTests` checks that the mixed
 stems equal NoxAudio's own render of the whole song (to within 0.0001 per sample).
 
 ## Build (Windows, Visual Studio 2026 or Rider)

@@ -26,7 +26,7 @@ namespace NoxStudio
         // What the track sounds like (a change renders its stem again); the mix (gain, pan, mute) is applied live.
         bool SameSound(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
         {
-            return a.Instrument == b.Instrument && a.Drums == b.Drums && SameNotes(a.Notes, b.Notes);
+            return a.Instrument == b.Instrument && a.Drums == b.Drums && a.Voices == b.Voices && a.Mode == b.Mode && SameNotes(a.Notes, b.Notes);
         }
 
         bool SameTrack(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
@@ -341,6 +341,31 @@ namespace NoxStudio
         t.Drums = instrument == kDrumKit;
         DefaultDials(track);
         m_StemDirty[track] = true;
+    }
+
+    bool StudioSession::SetVoices(size_t track, int32_t voices)
+    {
+        if (track >= m_Song.Tracks.size())
+            return false;
+        voices = std::clamp(voices, 1, NoxAudio::kMaxVoices);
+        NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        if (t.Voices == voices)
+            return false;
+        t.Voices = voices;
+        m_StemDirty[track] = true;
+        return true;
+    }
+
+    bool StudioSession::SetVoiceMode(size_t track, NoxAudio::VoiceMode mode)
+    {
+        if (track >= m_Song.Tracks.size())
+            return false;
+        NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        if (t.Mode == mode)
+            return false;
+        t.Mode = mode;
+        m_StemDirty[track] = true;
+        return true;
     }
 
     void StudioSession::DefaultDials(size_t track)

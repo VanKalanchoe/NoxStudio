@@ -279,7 +279,8 @@ tokens:
   StudioTrack5: "#95E6CB"
   StudioPlayhead: "#FEFAEC"
   # The song's graph (src/App/StudioGraph.cpp; concept D, docs/ui-concepts studio-d): node headers by kind (the graph windows'
-  # NodeCategory* colours: Inputs, Sources, Math, Sinks), pins by type (trigger white, number teal, audio blue as the audio graph's),
+  # NodeCategory* colours: Inputs, Sources, Math, Sinks), pins by type (trigger white, number teal, audio blue as the audio graph's,
+  # notes orange as the Nox editor's PinNotes),
   # the selected node's outline (Warning), and the dials' / sliders' parts.
   StudioNodeEvent: "#7A5A9E"
   StudioNodeSource: "#3F6AA8"
@@ -288,6 +289,7 @@ tokens:
   StudioPinTrigger: "#F2F2F2"
   StudioPinFloat: "#73D1BD"
   StudioPinAudio: "#6699FF"
+  StudioPinNotes: "#FFA759"
   StudioNodeSelected: "#FFCC66"
   StudioInset: "#1F2430"
   StudioDialTrack: "#343A48"

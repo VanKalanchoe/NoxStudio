@@ -409,6 +409,78 @@ namespace
     }
 }
 
+namespace
+{
+    // Chords play (each note its own voice of the instrument); Voices and Mode on the track decide how many sound at once, are
+    // part of the song (undo) and render the track again.
+    void TestChordsAndVoices()
+    {
+        std::printf("[Test] chords, Voices and Mode ...\n");
+        StudioPlayer player;
+        StudioSession session(player);
+        session.NewSong();
+        CHECK(session.TrackCount() == 1 && session.Track(0).Voices == NoxAudio::kDefaultVoices && session.Track(0).Mode == NoxAudio::VoiceMode::Poly);
+        auto play = [&](std::vector<NoxAudio::MusicNote> notes)
+        {
+            session.SetNotes(0, std::move(notes));
+            session.RenderStems();
+            return MixAll(player, session.LengthFrames());
+        };
+        const NoxAudio::MusicNote c{ 0.0, 2.0, 60, 0.8f }, e{ 0.0, 2.0, 64, 0.8f }, g{ 0.0, 2.0, 67, 0.8f };
+        const std::vector<float> chord = play({ c, e, g });
+        const std::vector<float> aloneC = play({ c }), aloneE = play({ e }), aloneG = play({ g });
+        std::vector<float> sum(chord.size(), 0.0f);
+        for (size_t i = 0; i < sum.size(); ++i)
+            sum[i] = (i < aloneC.size() ? aloneC[i] : 0.0f) + (i < aloneE.size() ? aloneE[i] : 0.0f) + (i < aloneG.size() ? aloneG[i] : 0.0f);
+        CHECK(chord.size() > static_cast<size_t>(player.SampleRate()) * 2);
+        CHECK(MaxDifference(chord, sum, chord.size()) < 1e-4f); // all three sound
+        CHECK(ChannelPeak(chord, 0) > 1.5f * ChannelPeak(aloneC, 0));
+
+        // Voices 2: the third note takes E's voice (C, the lowest held note, stays; NoxAudio's choice): C + G after the 5 ms fade.
+        session.SetNotes(0, { c, e, g });
+        session.Commit("Draw Notes");
+        CHECK(session.SetVoices(0, 2) && session.StemsOutOfDate());
+        CHECK(!session.SetVoices(0, 2)); // (no change)
+        session.Commit("Change Voices");
+        CHECK(session.CanUndo() && session.UndoName() == "Change Voices");
+        session.RenderStems();
+        const std::vector<float> two = MixAll(player, session.LengthFrames());
+        const size_t afterFade = static_cast<size_t>(0.01 * player.SampleRate()) * 2;
+        std::vector<float> cg(two.size(), 0.0f);
+        for (size_t i = 0; i < cg.size(); ++i)
+            cg[i] = (i < aloneC.size() ? aloneC[i] : 0.0f) + (i < aloneG.size() ? aloneG[i] : 0.0f);
+        float worst = 0.0f;
+        for (size_t i = afterFade; i < two.size(); ++i)
+            worst = std::max(worst, std::fabs(two[i] - cg[i]));
+        CHECK(worst < 1e-4f);
+
+        // Mono: one voice, each note takes it over: G (the last) is what is left.
+        CHECK(session.SetVoiceMode(0, NoxAudio::VoiceMode::Mono));
+        session.Commit("Change Mode");
+        session.RenderStems();
+        const std::vector<float> mono = MixAll(player, session.LengthFrames());
+        worst = 0.0f;
+        for (size_t i = afterFade; i < mono.size(); ++i)
+            worst = std::max(worst, std::fabs(mono[i] - (i < aloneG.size() ? aloneG[i] : 0.0f)));
+        CHECK(worst < 1e-4f);
+
+        // Undo twice: Poly with 8 voices, and the chord sounds whole again.
+        CHECK(session.Undo() && session.Track(0).Mode == NoxAudio::VoiceMode::Poly && session.Track(0).Voices == 2);
+        CHECK(session.Undo() && session.Track(0).Voices == NoxAudio::kDefaultVoices);
+        CHECK(session.StemsOutOfDate());
+        session.RenderStems();
+        const std::vector<float> back = MixAll(player, session.LengthFrames());
+        CHECK(back.size() == chord.size() && MaxDifference(back, chord, chord.size()) < 1e-6f);
+        CHECK(session.Redo() && session.Track(0).Voices == 2);
+
+        // The range: 1 .. 32.
+        session.SetVoices(0, 99);
+        CHECK(session.Track(0).Voices == NoxAudio::kMaxVoices);
+        session.SetVoices(0, 0);
+        CHECK(session.Track(0).Voices == 1);
+    }
+}
+
 int main()
 {
     std::printf("=== NoxStudio tests ===\n");
@@ -418,6 +490,7 @@ int main()
     TestTempoAndInstrument();
     TestDialsAndMaster();
     TestEditingAndUndo();
+    TestChordsAndVoices();
     TestExport();
     if (g_Failures == 0)
     {

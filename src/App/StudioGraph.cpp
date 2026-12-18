@@ -19,6 +19,8 @@ namespace NoxStudio
         constexpr float kMixRow = 30.0f;
         constexpr float kPreview = 62.0f;
         constexpr float kDials = 70.0f;
+        constexpr int kClipRows = 5;       // Notes, then the latest note's Frequency / Note On / Note Off / Velocity
+        constexpr int kInstrumentRows = 4; // Notes in / Out, On Done, Voices, Mode
         constexpr float kBottom = 6.0f;
         constexpr float kFont = 12.0f;
         constexpr float kTitleFont = 13.0f;
@@ -51,8 +53,9 @@ namespace NoxStudio
         constexpr float kMinDb = kFaderMinDb; // the Mixer node's Volume: -inf (-80) .. +12 dB, as NoxAudio's Mixer node
         constexpr float kMaxDb = kFaderMaxDb;
 
-        // The pins of each node kind, by row (concept D's names; the instrument's are NoxAudio's instrument parameters, Music.h).
-        enum class PinType : uint8_t { Trigger, Float, Audio };
+        // The pins of each node kind, by row: NoxAudio's Note Clip and Instrument nodes (a Notes wire from the clip to the
+        // instrument carries every note, so chords play; the clip's single-value pins follow its latest note).
+        enum class PinType : uint8_t { Trigger, Float, Audio, Notes };
         struct PinRow
         {
             const char* Name;
@@ -62,8 +65,7 @@ namespace NoxStudio
         {
             static const std::vector<PinRow> none;
             static const std::vector<PinRow> clip = { { "Play", PinType::Trigger }, { "Stop", PinType::Trigger } };
-            static const std::vector<PinRow> instrument = { { "Frequency", PinType::Float }, { "Note On", PinType::Trigger },
-                                                            { "Note Off", PinType::Trigger }, { "Velocity", PinType::Float } };
+            static const std::vector<PinRow> instrument = { { "Notes", PinType::Notes } };
             static const std::vector<PinRow> output = { { "Out Left", PinType::Audio }, { "Out Right", PinType::Audio },
                                                         { "On Finished", PinType::Trigger } };
             switch (kind)
@@ -78,7 +80,7 @@ namespace NoxStudio
         {
             static const std::vector<PinRow> none;
             static const std::vector<PinRow> onPlay = { { "Out", PinType::Trigger } };
-            static const std::vector<PinRow> clip = { { "Frequency", PinType::Float }, { "Note On", PinType::Trigger },
+            static const std::vector<PinRow> clip = { { "Notes", PinType::Notes }, { "Frequency", PinType::Float }, { "Note On", PinType::Trigger },
                                                       { "Note Off", PinType::Trigger }, { "Velocity", PinType::Float } };
             static const std::vector<PinRow> instrument = { { "Out", PinType::Audio }, { "On Done", PinType::Trigger } };
             static const std::vector<PinRow> mixer = { { "Out Left", PinType::Audio }, { "Out Right", PinType::Audio } };
@@ -93,7 +95,13 @@ namespace NoxStudio
         }
         const char* PinToken(PinType type)
         {
-            return type == PinType::Trigger ? "StudioPinTrigger" : type == PinType::Float ? "StudioPinFloat" : "StudioPinAudio";
+            switch (type)
+            {
+            case PinType::Trigger: return "StudioPinTrigger";
+            case PinType::Float: return "StudioPinFloat";
+            case PinType::Notes: return "StudioPinNotes";
+            default: return "StudioPinAudio";
+            }
         }
 
         // The arc of a dial: 270 degrees from the bottom left, clockwise (as UIRotaryKnob and concept D draw it).
@@ -178,8 +186,8 @@ namespace NoxStudio
         switch (node.Kind)
         {
         case NodeKind::OnPlay: return kHeader + kRow + kBottom;
-        case NodeKind::Clip: return kHeader + 4.0f * kRow + (node.Collapsed ? 0.0f : kPreview + kRow) + kBottom;
-        case NodeKind::Instrument: return kHeader + 4.0f * kRow + (node.Collapsed ? 0.0f : kDials) + kBottom;
+        case NodeKind::Clip: return kHeader + kClipRows * kRow + (node.Collapsed ? 0.0f : kPreview + kRow) + kBottom;
+        case NodeKind::Instrument: return kHeader + kInstrumentRows * kRow + (node.Collapsed ? 0.0f : kDials) + kBottom;
         case NodeKind::Mixer: return kHeader + static_cast<float>(m_Session.TrackCount()) * kMixRow + 2.0f * kRow + kBottom;
         case NodeKind::Output: return kHeader + 3.0f * kRow + kBottom;
         }
@@ -310,6 +318,7 @@ namespace NoxStudio
             mix(track.Mute ? 3 : 5);
             mix(m_Player.Track(static_cast<uint32_t>(t)).Solo.load() ? 7 : 11);
             mix(std::hash<std::string>{}(track.Instrument));
+            mix(static_cast<uint64_t>(track.Voices) * 13 + static_cast<uint64_t>(track.Mode));
         }
         m_ValuesHash = h;
     }
@@ -370,9 +379,7 @@ namespace NoxStudio
             const int clip = FindNode(NodeKind::Clip, static_cast<int>(t));
             const int instrument = FindNode(NodeKind::Instrument, static_cast<int>(t));
             wire(PinPosition(onPlay, false, 0), PinPosition(clip, true, 0), PinType::Trigger);
-            const std::vector<PinRow>& outs = Outputs(NodeKind::Clip);
-            for (int r = 0; r < 4; ++r)
-                wire(PinPosition(clip, false, r), PinPosition(instrument, true, r), outs[static_cast<size_t>(r)].Type);
+            wire(PinPosition(clip, false, 0), PinPosition(instrument, true, 0), PinType::Notes); // (every note: chords play)
             wire(PinPosition(instrument, false, 0), PinPosition(mixerNode, true, static_cast<int>(t)), PinType::Audio);
         }
         wire(PinPosition(mixerNode, false, 0), PinPosition(outputNode, true, 0), PinType::Audio);
@@ -461,14 +468,62 @@ namespace NoxStudio
                 for (size_t r = 0; r < outs.size(); ++r)
                 {
                     const NoxUI::UIVec2 at = PinPosition(index, false, static_cast<int>(r));
-                    const bool wired = !(node.Kind == NodeKind::Instrument && r == 1);
+                    const bool wired = node.Kind == NodeKind::Instrument ? r == 0 : node.Kind == NodeKind::Clip ? r == 0 : true;
                     pin(at, outs[r].Type, wired);
                     const float w = NoxUI::UILabel::MeasureText(outs[r].Name, font, kFont * z).x;
                     d.AddText(outs[r].Name, font, { at.x - 12.0f * z - w, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, label);
                 }
             }
 
-            const float contentTop = p0.y + (kHeader + 4.0f * kRow) * z;
+            const float contentTop = p0.y + (kHeader + (node.Kind == NodeKind::Clip ? kClipRows : kInstrumentRows) * kRow) * z;
+            if (node.Kind == NodeKind::Instrument)
+            {
+                // Voices (how many notes sound at once) and Mode (Poly / Mono / Legato): NoxAudio's Instrument node's properties.
+                const NoxAudio::MusicTrack& t = m_Session.Track(track);
+                const float rowVoices = p0.y + (kHeader + 2.0f * kRow) * z, rowMode = p0.y + (kHeader + 3.0f * kRow) * z;
+                const float labelY = (kRow - kFont) * 0.5f * z - 1.0f * z;
+                d.AddText("Voices", font, { p0.x + 12.0f * z, rowVoices + labelY }, kFont * z, label);
+                d.AddText("Mode", font, { p0.x + 12.0f * z, rowMode + labelY }, kFont * z, label);
+                const bool poly = t.Mode == NoxAudio::VoiceMode::Poly;
+
+                // A stepper: [-] count [+], greyed when Mono / Legato play one voice.
+                const float right = p1.x - 12.0f * z;
+                const NoxUI::UIVec2 s0{ right - 92.0f * z, rowVoices + 3.0f * z }, s1{ right, rowVoices + (kRow - 3.0f) * z };
+                d.AddRoundedRect(s0, s1, inset, glm::vec4(3.0f * z));
+                const float cy = (s0.y + s1.y) * 0.5f;
+                const float button = s1.y - s0.y;
+                glm::vec4 glyph = poly ? text : muted;
+                const bool canLower = poly && t.Voices > 1, canRaise = poly && t.Voices < NoxAudio::kMaxVoices;
+                const NoxUI::UIVec2 minusC{ s0.x + button * 0.5f, cy }, plusC{ s1.x - button * 0.5f, cy };
+                const float g = 4.0f * z, w = std::max(1.0f, 1.4f * z);
+                d.AddRoundedRect({ minusC.x - g, cy - w * 0.5f }, { minusC.x + g, cy + w * 0.5f }, canLower ? glyph : muted, glm::vec4(0.0f));
+                d.AddRoundedRect({ plusC.x - g, cy - w * 0.5f }, { plusC.x + g, cy + w * 0.5f }, canRaise ? glyph : muted, glm::vec4(0.0f));
+                d.AddRoundedRect({ plusC.x - w * 0.5f, cy - g }, { plusC.x + w * 0.5f, cy + g }, canRaise ? glyph : muted, glm::vec4(0.0f));
+                const std::string count = poly ? std::to_string(t.Voices) : std::string("1");
+                CenteredText(d, count, bold, kSmallFont * z, { (s0.x + s1.x) * 0.5f, cy }, cy - kSmallFont * 0.5f * z - 1.0f * z, glyph);
+                m_Hits.push_back({ { s0, { s0.x + button, s1.y } }, HitKind::VoicesDown, index, -1 });
+                m_Hits.push_back({ { { s1.x - button, s0.y }, s1 }, HitKind::VoicesUp, index, -1 });
+
+                // A segmented choice: Poly | Mono | Legato, the chosen one filled.
+                static constexpr NoxAudio::VoiceMode kModes[3] = { NoxAudio::VoiceMode::Poly, NoxAudio::VoiceMode::Mono, NoxAudio::VoiceMode::Legato };
+                float widths[3], total = 0.0f;
+                for (int m = 0; m < 3; ++m)
+                    total += widths[m] = NoxUI::UILabel::MeasureText(NoxAudio::VoiceModeName(kModes[m]), font, kSmallFont * z).x + 14.0f * z;
+                const NoxUI::UIVec2 m0{ right - total, rowMode + 3.0f * z }, m1{ right, rowMode + (kRow - 3.0f) * z };
+                d.AddRoundedRect(m0, m1, inset, glm::vec4(3.0f * z));
+                float x = m0.x;
+                for (int m = 0; m < 3; ++m)
+                {
+                    const NoxUI::UIVec2 a{ x, m0.y }, b{ x + widths[m], m1.y };
+                    const bool chosen = t.Mode == kModes[m];
+                    if (chosen)
+                        d.AddRoundedRect(a, b, on, glm::vec4(3.0f * z));
+                    CenteredText(d, NoxAudio::VoiceModeName(kModes[m]), chosen ? bold : font, kSmallFont * z, (a + b) * 0.5f,
+                                 (a.y + b.y) * 0.5f - kSmallFont * 0.5f * z - 1.0f * z, chosen ? onText : label);
+                    m_Hits.push_back({ { a, b }, HitKind::Mode, index, m });
+                    x += widths[m];
+                }
+            }
             if (node.Kind == NodeKind::Clip && !node.Collapsed)
             {
                 // The clip's notes (the track's), drawn small; the playhead over them.
@@ -677,6 +732,21 @@ namespace NoxStudio
             m_Drag = Drag::Dial;
             m_DragNode = hit->NodeIndex;
             m_DragIndex = hit->Index;
+            return true;
+        case HitKind::VoicesDown:
+        case HitKind::VoicesUp:
+        {
+            const NoxAudio::MusicTrack& t = m_Session.Track(track);
+            if (t.Mode != NoxAudio::VoiceMode::Poly)
+                return true; // (Mono / Legato play one voice: the count is not used)
+            const int32_t voices = ctrl ? NoxAudio::kDefaultVoices : t.Voices + (hit->Kind == HitKind::VoicesUp ? 1 : -1);
+            if (m_Session.SetVoices(track, voices) && OnSoundCommitted)
+                OnSoundCommitted(track, "Change Voices");
+            return true;
+        }
+        case HitKind::Mode:
+            if (m_Session.SetVoiceMode(track, static_cast<NoxAudio::VoiceMode>(hit->Index)) && OnSoundCommitted)
+                OnSoundCommitted(track, "Change Mode");
             return true;
         case HitKind::Node:
             m_Drag = Drag::MoveNode;

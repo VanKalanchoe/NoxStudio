@@ -512,6 +512,18 @@ namespace NoxStudio
             });
         };
         m_Graph->OnMixCommitted = [this](const std::string& what) { Commit(what); };
+        m_Graph->OnSoundCommitted = [this](size_t track, const std::string& what)
+        {
+            m_Context.Defer([this, track, what]()
+            {
+                if (track >= m_Session.TrackCount())
+                    return;
+                Commit(what);
+                const NoxAudio::MusicTrack& t = m_Session.Track(track);
+                const std::string voices = t.Mode == NoxAudio::VoiceMode::Poly ? std::to_string(t.Voices) + " voices" : std::string("1 voice");
+                RenderChanged(TrackLabel(track) + ": " + NoxAudio::VoiceModeName(t.Mode) + ", " + voices);
+            });
+        };
 
         // The panel under the graph: its tabs, then the content of the open one.
         auto tabs = Box(UIOrientation::Horizontal, "StudioPanelTabs");
@@ -1124,7 +1136,7 @@ namespace NoxStudio
                 });
                 dials->AddChild(knob);
             }
-            // Velocity is wired (each note's, from the Note Clip): shown greyed, as concept D's "Loudness".
+            // Velocity comes with each note on the Notes wire (from the Note Clip): shown greyed, as concept D's "Loudness".
             auto wired = MakeUI<NoxUI::UIRotaryKnob>("Loudness", 0.8f, 0.0f, 1.0f);
             wired->StyleClass = "StudioBigKnob";
             wired->Radius = 30.0f;
@@ -1134,7 +1146,7 @@ namespace NoxStudio
             wired->FormatValue = [](float) { return std::string("wired"); };
             wired->SetEnabled(false);
             wired->VAlign = UIAlignment::Center;
-            wired->Tooltip = "Velocity comes from each note of the Note Clip (the wire decides), so it has no dial";
+            wired->Tooltip = "Velocity comes with each note on the Notes wire from the Note Clip (the wire decides), so it has no dial";
             dials->AddChild(wired);
             dials->AddChild(Filler());
         }
@@ -1150,7 +1162,8 @@ namespace NoxStudio
         }
         panel->AddChild(dials);
 
-        auto side = Text("Same values as the node, bigger. A pin with a wire (Velocity, from the Note Clip) shows its dial greyed out: the wire decides.",
+        auto side = Text("The node's dials, bigger. Velocity comes with each note on the Notes wire, so its dial is greyed out. Voices and Mode "
+                         "(how many notes sound at once) are on the node.",
                          "StudioPanelNote");
         side->WordWrap = true;
         side->StyleClasses = { "StudioPanelNoteWidth" };
