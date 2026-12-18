@@ -67,6 +67,8 @@ add_library(NoxStudioCore STATIC
     src/Studio/StudioPlayer.cpp
     src/Studio/StudioSession.h
     src/Studio/StudioSession.cpp
+    src/Studio/StudioInstruments.h
+    src/Studio/StudioInstruments.cpp
 )
 target_include_directories(NoxStudioCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # (StudioPlayer.cpp opens the audio device with miniaudio's own header; NoxAudio compiles miniaudio's implementation)
@@ -82,6 +84,10 @@ if(NOXSTUDIO_BUILD_APP)
         src/main.cpp
         src/App/StudioWindow.h
         src/App/StudioWindow.cpp
+        src/App/StudioGraph.h
+        src/App/StudioGraph.cpp
+        src/App/StudioPanels.h
+        src/App/StudioPanels.cpp
     )
     target_link_libraries(NoxStudio PRIVATE NoxStudioCore NoxUI::Core NoxUI::SDL3 NoxUI::NoxRHI NoxRHI::RenderGraph)
     set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_STARTUP_PROJECT NoxStudio)

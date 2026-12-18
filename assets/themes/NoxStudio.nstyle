@@ -278,6 +278,27 @@ tokens:
   StudioTrack4: "#D4BFFF"
   StudioTrack5: "#95E6CB"
   StudioPlayhead: "#FEFAEC"
+  # The song's graph (src/App/StudioGraph.cpp; concept D, docs/ui-concepts studio-d): node headers by kind (the graph windows'
+  # NodeCategory* colours: Inputs, Sources, Math, Sinks), pins by type (trigger white, number teal, audio blue as the audio graph's),
+  # the selected node's outline (Warning), and the dials' / sliders' parts.
+  StudioNodeEvent: "#7A5A9E"
+  StudioNodeSource: "#3F6AA8"
+  StudioNodeMixer: "#3F824A"
+  StudioNodeOutput: "#3F8A5C"
+  StudioPinTrigger: "#F2F2F2"
+  StudioPinFloat: "#73D1BD"
+  StudioPinAudio: "#6699FF"
+  StudioNodeSelected: "#FFCC66"
+  StudioInset: "#1F2430"
+  StudioDialTrack: "#343A48"
+  StudioDialBody: "#2D3343"
+  StudioSliderFill: "#343A48"
+  StudioSliderKnob: "#CAC8C1"
+  # The piano roll (src/App/StudioPanels.cpp): bar lines, the black keys' rows, the keys.
+  StudioRollBar: "#343A48"
+  StudioRollBlackRow: "#00000022"
+  StudioKeyWhite: "#CAC8C1"
+  StudioKeyBlack: "#181C26"
 
 # Switches the editor reads (UITheme::GetSetting).
 settings:
@@ -2313,12 +2334,28 @@ styles:
     fill: "$Surface3"
     text_color: "$Text"
 
-  # ---- NoxStudio (src/App/StudioWindow.cpp) ----
+  # ---- NoxStudio (src/App/StudioWindow.cpp; concept D) ----
+  # The window: cards on the tab rows' darker colour, 6 apart (the editor's lifted panels).
   StudioRoot:
-    fill: "$Surface0"
+    fill: "$TabRow"
     border_thickness: 0
     corner_radius: 0
     padding: 0
+  StudioBody:
+    padding: 6
+    gap: 6
+  StudioBottom:
+    padding: 0
+    gap: 6
+  StudioCard:
+    fill: "$Surface0"
+    border_thickness: 0
+    corner_radius: 6
+    padding: 0
+  # The column of the Mixer over Export, right of Instruments.
+  ".StudioRightWidth":
+    width: 620
+  # The tool strip's fields.
   StudioTime:
     font_size: 14
     text_color: "$Text"
@@ -2333,71 +2370,180 @@ styles:
     padding: [6, 0]
   ".StudioTempo":
     width: 96
-  StudioSongName:
-    font_size: 14
-    font: SemiBold
-    text_color: "$PropertyLabel"
-    padding: [10, 0]
-  ".StudioMasterMeter":
-    width: 160
-    height: 18
-  StudioRulerRow:
-    padding: [14, 4]
-  StudioRulerHeading:
-    font_size: 11
-    font: SemiBold
-    text_color: "$TextFaint"
-    padding: [10, 0]
-  StudioRuler:
-    font_size: 12
-  # The track headers' width (the ruler's gap at its left takes the same).
-  ".StudioTrackHeaderWidth":
-    width: 330
-  StudioTracks:
-    padding: [8, 0]
-    gap: 4
-  StudioTrackRow:
-    fill: "$WorkArea"
+  # The graph's canvas.
+  StudioGraph:
+    fill: "$Surface0"
+    font_size: 13
+  # The panel of the node you clicked: its tab row, the hint at the right, the panel's height.
+  StudioPanelTabs:
+    fill: "$TabRow"
     border_thickness: 0
-    corner_radius: 6
-    padding: 6
-  StudioTrackHeader:
-    padding: [4, 2]
-  StudioTrackName:
-    font_size: 15
-    font: SemiBold
-    text_color: "$Text"
-  StudioTrackSwatch:
-    width: 10
-    height: 10
-    corner_radius: 3
-    border_thickness: 0
-    fill: "$TextMuted"
-  "StudioTrackSwatch.StudioTrack0":
-    fill: "$StudioTrack0"
-  "StudioTrackSwatch.StudioTrack1":
-    fill: "$StudioTrack1"
-  "StudioTrackSwatch.StudioTrack2":
-    fill: "$StudioTrack2"
-  "StudioTrackSwatch.StudioTrack3":
-    fill: "$StudioTrack3"
-  "StudioTrackSwatch.StudioTrack4":
-    fill: "$StudioTrack4"
-  "StudioTrackSwatch.StudioTrack5":
-    fill: "$StudioTrack5"
-  StudioKnob:
-    font_size: 14
+    corner_radius: 0
+    padding: [0, 0, 10, 0]
+    gap: 0
+  StudioPanelHint:
+    font_size: 13
     text_color: "$TextMuted"
-  ".StudioTrackMeter":
-    width: 14
-  StudioLane:
+    padding: [10, 0]
+  StudioDock:
     fill: "$Surface0"
     border_thickness: 0
-    corner_radius: 4
-    min_height: 72
+    corner_radius: 0
+    padding: 0
+  StudioPianoRoll:
+    fill: "$Surface0"
+    font_size: 11
   StudioEmpty:
     font_size: 15
     text_color: "$TextMuted"
     padding: [0, 40]
+  # The instrument's panel: what it is (left), the big dials, the note (right).
+  StudioInstrumentPanel:
+    padding: 12
+    gap: 12
+  StudioInstrumentAbout:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 6
+    padding: 14
+    gap: 6
+  ".StudioInstrumentAboutWidth":
+    width: 420
+  StudioInstrumentTitle:
+    font_size: 20
+    font: SemiBold
+    text_color: "$Text"
+  StudioInstrumentHow:
+    font_size: 14
+    text_color: "$PropertyLabel"
+  StudioInstrumentNodes:
+    font_size: 13
+    text_color: "$TextMuted"
+  StudioInstrumentPick:
+    padding: [0, 8, 0, 0]
+  StudioDials:
+    padding: [8, 0]
+    gap: 22
+  StudioBigKnob:
+    font_size: 14
+    text_color: "$PropertyLabel"
+  StudioPanelNote:
+    font_size: 13
+    text_color: "$TextMuted"
+    padding: [12, 4]
+  ".StudioPanelNoteWidth":
+    width: 320
+  # Instruments.
+  StudioInstrumentList:
+    padding: [12, 4]
+  StudioListHeader:
+    padding: [0, 6]
+  StudioListRow:
+    fill: "#00000000"
+    border_thickness: 0
+    corner_radius: 4
+    padding: [0, 5]
+  "StudioListRow.hover":
+    fill: "$Surface1"
+  "StudioListRow.on":
+    fill: "$Border"
+  "StudioListRow.on:hover":
+    fill: "$Border"
+  StudioListName:
+    font_size: 14
+    text_color: "$Text"
+    padding: [0, 0, 8, 0]
+  StudioListText:
+    font_size: 14
+    text_color: "$PropertyLabel"
+    padding: [0, 0, 8, 0]
+  ".StudioListNameWidth":
+    width: 170
+  ".StudioListNodesWidth":
+    width: 260
+  ".StudioListDialsWidth":
+    width: 220
+  StudioListNote:
+    font_size: 13
+    text_color: "$TextMuted"
+    padding: [0, 10]
+  # The mixer: a strip per track and the master (name, the track's line, meter + fader, dB, pan, mute / solo).
+  StudioMixerScroll:
+    padding: 10
+  StudioStrip:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 6
+    padding: 8
+    gap: 6
+    width: 112
+  StudioStripName:
+    font_size: 14
+    font: SemiBold
+    text_color: "$Text"
+  StudioStripLine:
+    fill: "$PropertyLabel"
+    border_thickness: 0
+    corner_radius: 0
+    height: 2
+  "StudioStripLine.StudioTrack0":
+    fill: "$StudioTrack0"
+  "StudioStripLine.StudioTrack1":
+    fill: "$StudioTrack1"
+  "StudioStripLine.StudioTrack2":
+    fill: "$StudioTrack2"
+  "StudioStripLine.StudioTrack3":
+    fill: "$StudioTrack3"
+  "StudioStripLine.StudioTrack4":
+    fill: "$StudioTrack4"
+  "StudioStripLine.StudioTrack5":
+    fill: "$StudioTrack5"
+  StudioStripMeterRow:
+    gap: 6
+    height: 96
+  StudioStripRow:
+    padding: 0
+    gap: 3
+  StudioStripNote:
+    font_size: 12
+    text_color: "$TextMuted"
+  ".StudioStripMeter":
+    width: 12
+  StudioFader:
+    fill: "$Surface0"
+  ".StudioFaderSize":
+    width: 30
+  ".StudioStripValue":
+    height: 24
+    font_size: 12
+  ".StudioStripToggle":
+    height: 22
+    font_size: 12
+  # Export for Nox Engine.
+  StudioExportRows:
+    padding: [0, 4]
+  StudioExportRow:
+    fill: "#00000000"
+    padding: [12, 1]
+    gap: 10
+  StudioExportWhat:
+    font_size: 13
+    text_color: "$TextMuted"
+  ".StudioExportWhatWidth":
+    width: 80
+  StudioExportFile:
+    fill: "#00000000"
+    border_thickness: 0
+    padding: 0
+    height: 28
+    font_size: 14
+    text_color: "$Text"
+  StudioExportDesc:
+    font_size: 13
+    text_color: "$TextMuted"
+  StudioPlanned:
+    font_size: 12
+    font: SemiBold
+    text_color: "$Warning"
   "PanelFooter.error":
     text_color: "$Danger"

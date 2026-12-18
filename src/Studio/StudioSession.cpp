@@ -57,6 +57,9 @@ namespace NoxStudio
         m_Song = std::move(song);
         m_Stems.assign(m_Song.Tracks.size(), nullptr);
         m_StemDirty.assign(m_Song.Tracks.size(), true);
+        m_Dials.assign(m_Song.Tracks.size(), {});
+        for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
+            DefaultDials(t);
         for (size_t t = 0; t < m_Song.Tracks.size() && t < StudioPlayer::kMaxTracks; ++t)
             m_Player.Track(static_cast<uint32_t>(t)).Solo.store(false);
         ApplyAllMix();
@@ -138,7 +141,54 @@ namespace NoxStudio
             return;
         t.Instrument = instrument;
         t.Drums = instrument == kDrumKit;
+        DefaultDials(track);
         m_StemDirty[track] = true;
+    }
+
+    void StudioSession::DefaultDials(size_t track)
+    {
+        std::vector<float>& values = m_Dials[track];
+        values.clear();
+        const NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        if (const InstrumentInfo* info = t.Drums ? nullptr : FindStudioInstrument(t.Instrument))
+            for (const InstrumentDial& dial : info->Dials)
+                values.push_back(dial.Default);
+    }
+
+    const std::vector<float>& StudioSession::DialValues(size_t track) const
+    {
+        static const std::vector<float> s_None;
+        return track < m_Dials.size() ? m_Dials[track] : s_None;
+    }
+
+    void StudioSession::SetDial(size_t track, size_t dial, float value)
+    {
+        if (track >= m_Dials.size() || dial >= m_Dials[track].size())
+            return;
+        const InstrumentInfo* info = FindStudioInstrument(m_Song.Tracks[track].Instrument);
+        if (!info || dial >= info->Dials.size())
+            return;
+        value = std::clamp(value, info->Dials[dial].Min, info->Dials[dial].Max);
+        if (m_Dials[track][dial] == value)
+            return;
+        m_Dials[track][dial] = value;
+        m_StemDirty[track] = true;
+    }
+
+    void StudioSession::ResetDials(size_t track)
+    {
+        if (track >= m_Dials.size())
+            return;
+        const std::vector<float> before = m_Dials[track];
+        DefaultDials(track);
+        if (before != m_Dials[track])
+            m_StemDirty[track] = true;
+    }
+
+    void StudioSession::SetMasterDb(float db)
+    {
+        m_MasterDb = std::clamp(db, -60.0f, 12.0f);
+        m_Player.MasterGain().store(DbToGain(m_MasterDb));
     }
 
     void StudioSession::SetTempo(double tempo)
@@ -165,6 +215,21 @@ namespace NoxStudio
         m_Warnings.clear();
         NoxAudio::MusicRenderSettings settings;
         settings.SampleRate = static_cast<float>(m_Player.SampleRate());
+        // Each melodic track plays its own copy of its instrument with the track's dial values: the song rendered here names it
+        // "<track index>|<instrument>" (not a built-in name, so RenderSong asks the resolver), and the resolver builds the built-in
+        // graph with the values applied. Voice seeds depend on the track and note only, so the sound is otherwise the same.
+        NoxAudio::MusicSong song = m_Song;
+        for (size_t t = 0; t < song.Tracks.size(); ++t)
+            if (!song.Tracks[t].Drums && FindStudioInstrument(song.Tracks[t].Instrument))
+                song.Tracks[t].Instrument = std::to_string(t) + "|" + song.Tracks[t].Instrument;
+        settings.ResolveInstrument = [this](const std::string& name, NoxAudio::NodeGraph& outGraph)
+        {
+            const size_t bar = name.find('|');
+            if (bar == std::string::npos)
+                return false;
+            const size_t track = static_cast<size_t>(std::stoul(name.substr(0, bar)));
+            return BuildStudioInstrument(name.substr(bar + 1), DialValues(track), outGraph);
+        };
         for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
         {
             if (!m_StemDirty[t])
@@ -176,7 +241,7 @@ namespace NoxStudio
             NoxAudio::MusicRenderResult result;
             std::string error;
             auto stem = std::make_shared<Stem>();
-            if (NoxAudio::RenderSong(m_Song, settings, result, error))
+            if (NoxAudio::RenderSong(song, settings, result, error))
                 stem->Interleaved = std::move(result.Interleaved);
             else
                 m_Warnings.push_back(m_Song.Tracks[t].Name + ": " + error);

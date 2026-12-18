@@ -1,25 +1,37 @@
 # NoxStudio
 
-A small music studio built on NoxUI (its window and controls) and NoxAudio (its instruments, songs, MIDI and WAV). This first
-version opens a song, plays it with NoxAudio's built-in instruments and mixes its tracks:
+A small music studio built on NoxUI (its window and controls) and NoxAudio (its instruments, songs, MIDI and WAV). It opens a
+song, shows it as a graph of nodes, plays it with NoxAudio's built-in instruments and mixes its tracks. The window follows the
+plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
 
-- **File**: Open MIDI... (Ctrl+O; or drop a `.mid` file on the window), Open Demo (Korobeiniki, Ode to Joy, Nox Chip Groove,
-  Nox Boot), Export WAV... (Ctrl+E; the mix as you hear it, 16-bit stereo, 48 kHz), Export MIDI..., Quit.
-- **Transport**: Go to Start (Home), Play / Pause (Space), Stop, Loop; the time and bar of the playhead; Tempo (BPM: drag or type,
-  the notes keep their beats); the song's name; the Master meter.
-- **Tracks**: per track its colour and name, an instrument drop-down (the track is rendered again), Mute, Solo, a **Gain** knob
-  (dB, -60 .. +12) and a **Pan** knob (equal power), a meter and its notes over time. Knobs: drag up / down, Shift for finer
-  steps, Ctrl+click back to 0 dB / centre. Click or drag the bar numbers or a track's notes to move the playhead.
+- **Menu**: File (Open MIDI... Ctrl+O, or drop a `.mid` file on the window; Open Demo: Korobeiniki, Ode to Joy, Nox Chip Groove,
+  Nox Boot; Export WAV... Ctrl+E; Export MIDI...; Quit), Playback (Play / Pause Space, Stop, Go to Start Home, Loop), View (Fit
+  Graph F, Piano Roll, Instrument Dials).
+- **The song's graph** (top): its tab (the song's name), a tool strip (Go to Start, Play / Pause, Stop, Loop, time, bar, Tempo,
+  Fit) and the nodes: **On Play** -> a **Note Clip** per track (its notes drawn small) -> the track's **instrument** node (Flute,
+  Square Lead, ... with up to four dials and a light that glows while it sounds) -> the **Mixer** node (a dB slider, M and S per
+  track) -> **Output**. Wheel: zoom; drag the empty canvas (or with the right / middle button): pan; drag a node: move it;
+  dials: drag up / down, Shift finer, Ctrl+click back to the instrument's value; the arrow in a header folds the node.
+- **The panel of the node you clicked** (under the graph): a Note Clip shows its **Piano Roll** (read only: the notes, the keys,
+  the playhead; click to move the playhead); an instrument shows its **dials, big** (the same values), an Instrument drop-down
+  and a reset button. A dial change renders that track again when you let go.
+- **Instruments** (bottom left): the built-in instruments, how each makes sound, its nodes and dials; click a row to play the
+  track you selected with it.
+- **Mixer / Export for Nox Engine** (bottom right, two tabs): a strip per track and the master (meter, dB fader: drag, Shift
+  finer, Ctrl+click 0 dB; the dB field: click to type; pan -1 .. 1; M mute, S solo), and the exports: WAV and MIDI work, the
+  engine's `.naudiograph`, `.nmixer`, `.ogg` and `.nsong` are planned.
+- The borders between the graph, its panel and the bottom row can be dragged.
 
-Not built yet (the plan's next steps): editing notes (a piano roll), the instrument graph with dials on the nodes, saving a
-NoxStudio song file, undo.
+Not built yet (the plan's next steps): editing notes in the piano roll, a Step Sequencer and a Drum Kit node with dials, dB
+faders inside NoxAudio's Mixer node, presets and the flute drawing, saving a NoxStudio song file, undo, the engine exports.
 
 ## How it plays
 
 Each track is rendered once into a stereo *stem* with NoxAudio's `RenderSong` (`OnlyTrack`, `UnityTrackMix`: the track alone,
 at unity gain and centre, with the same voices as in the whole song). The player (`src/Studio/StudioPlayer`) mixes the stems
 on the audio device's thread with each track's gain, pan, mute and solo, so those are heard at once; a new instrument or tempo
-renders the stems again. Export WAV mixes the same way, so the file is what you hear. `NoxStudioTests` checks that the mixed
+renders the stems again. A dial sets an input pin of the instrument's graph (e.g. the Flute node's Breath Noise); the track is
+rendered with that graph, so what the dial does is what NoxAudio plays. Export WAV mixes the same way, so the file is what you hear. `NoxStudioTests` checks that the mixed
 stems equal NoxAudio's own render of the whole song (to within 0.0001 per sample).
 
 ## Build (Windows, Visual Studio 2026 or Rider)
@@ -38,9 +50,12 @@ Command line: `NoxStudio [--vulkan | --d3d12] [--vsync-off] [song.mid]` (D3D12 b
 | Path | What |
 |---|---|
 | `src/main.cpp` | Window (SDL3), GPU (NoxRHI + NoxUI's backend), audio device, file dialogs, drag and drop |
-| `src/App/StudioWindow.*` | The window's UI: menu, transport, track rows, ruler, lanes, status line |
+| `src/App/StudioWindow.*` | The window's UI: menu, the graph card and its panel, Instruments, Mixer / Export, status line |
+| `src/App/StudioGraph.*` | The song's graph: nodes, wires, dials, the Mixer node's sliders; pan, zoom, select |
+| `src/App/StudioPanels.*` | The piano roll (read only) and the mixer's vertical dB fader |
 | `src/Studio/StudioPlayer.*` | Audio device (miniaudio), stems, gain / pan / mute / solo, loop, meters |
-| `src/Studio/StudioSession.*` | The song, its mixer settings, rendering the stems, export |
+| `src/Studio/StudioSession.*` | The song, its mixer settings and dials, rendering the stems, export |
+| `src/Studio/StudioInstruments.*` | The built-in instruments' list, their dials (node, pin, range) and building them with the dials set |
 | `tests/StudioTests.cpp` | The player and session without a window or a device |
 | `assets/` | Theme (`NoxStudio.nstyle`, Ayu Mirage), Inter fonts, Lucide icons |
 | `vendors/NoxUI`, `vendors/NoxAudio` | The libraries (git submodules) |

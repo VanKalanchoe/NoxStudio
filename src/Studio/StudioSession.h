@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "StudioInstruments.h"
 #include "StudioPlayer.h"
 
 namespace NoxStudio
@@ -42,7 +43,13 @@ namespace NoxStudio
 
         // The instruments a track can pick (the built-in ones; drum tracks play the chip kit).
         static std::vector<std::string> InstrumentChoices();
-        static constexpr const char* kDrumKit = "Chip Drums";
+        static constexpr const char* kDrumKit = kStudioDrumKit;
+
+        // The instrument's dials (StudioInstruments.h) for a track: a value per dial, the instrument's own values when the track gets
+        // it. Setting one marks the track's stem out of date (RenderStems renders it again with the new value).
+        const std::vector<float>& DialValues(size_t track) const;
+        void SetDial(size_t track, size_t dial, float value);
+        void ResetDials(size_t track);
 
         // Renders the stems that are out of date and gives them to the player. Returns the seconds it took.
         double RenderStems();
@@ -58,6 +65,10 @@ namespace NoxStudio
         double SongBeats() const { return m_Song.LengthBeats(); }
         double LoopBeats() const; // the song rounded up to a whole bar
 
+        // The master fader (dB, -60 .. +12): heard at once, and in Export WAV.
+        void SetMasterDb(float db);
+        float MasterDb() const { return m_MasterDb; }
+
         // Export what is heard (Gain / Pan / Mute / Solo, the master): a 16-bit stereo WAV; or the notes as a Standard MIDI file.
         bool ExportWav(const std::filesystem::path& path, std::string& outError, float* outPeak = nullptr);
         bool ExportMidi(const std::filesystem::path& path, std::string& outError);
@@ -65,13 +76,16 @@ namespace NoxStudio
     private:
         void ApplyMix(size_t track);
         void ApplyAllMix();
+        void DefaultDials(size_t track);
 
         StudioPlayer& m_Player;
         NoxAudio::MusicSong m_Song;
         std::string m_SourceName;
         std::vector<std::shared_ptr<const Stem>> m_Stems;
         std::vector<bool> m_StemDirty;
+        std::vector<std::vector<float>> m_Dials; // (per track)
         std::vector<std::string> m_Warnings;
         uint64_t m_LengthFrames = 0;
+        float m_MasterDb = 0.0f;
     };
 }

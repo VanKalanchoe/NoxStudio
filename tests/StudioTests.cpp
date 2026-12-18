@@ -207,6 +207,61 @@ namespace
         CHECK(session.Track(0).Drums);
     }
 
+    void TestDialsAndMaster()
+    {
+        std::printf("[Test] instrument dials and the master fader ...\n");
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+        CHECK(session.LoadDemo("Ode to Joy", error)); // (Flute, Triangle Bass)
+        session.RenderStems();
+
+        // The Flute's dials sit on its real pins, with the Flute node's own ranges and the values the instrument uses.
+        const InstrumentInfo* flute = FindStudioInstrument("Flute");
+        CHECK(flute && flute->Dials.size() == 4);
+        CHECK(flute->Dials[0].Pin == "Breath Noise" && flute->Dials[0].Min == 0.0f && flute->Dials[0].Max == 0.4f);
+        CHECK(std::fabs(flute->Dials[0].Default - 0.15f) < 1e-6f);
+        CHECK(flute->Dials[3].Pin == "Jet Ratio" && std::fabs(flute->Dials[3].Default - 0.32f) < 1e-6f);
+        CHECK(session.DialValues(0).size() == 4 && session.DialValues(0)[0] == flute->Dials[0].Default);
+        const InstrumentInfo* lead = FindStudioInstrument("Square Lead");
+        CHECK(lead && lead->Dials[0].Pin == "Attack Time" && std::fabs(lead->Dials[0].Default - 0.004f) < 1e-6f);
+        const InstrumentInfo* bell = FindStudioInstrument("Glass Bell");
+        CHECK(bell && bell->Dials[1].Pin == "Wet" && std::fabs(bell->Dials[1].Default + 6.0f) < 1e-6f && bell->Dials[1].Max == 12.0f);
+        const InstrumentInfo* drums = FindStudioInstrument(StudioSession::kDrumKit);
+        CHECK(drums && drums->Drums && drums->Dials.empty());
+
+        // More breath noise: the flute track sounds different; back to the default: exactly as before.
+        session.SetSolo(0, true);
+        const std::vector<float> before = MixAll(player, session.LengthFrames());
+        session.SetDial(0, 0, 0.35f);
+        CHECK(session.StemsOutOfDate());
+        session.RenderStems();
+        const std::vector<float> breathy = MixAll(player, session.LengthFrames());
+        CHECK(MaxDifference(before, breathy, std::min(before.size(), breathy.size())) > 1e-3f);
+        session.SetDial(0, 0, 5.0f); // (clamped to the pin's range)
+        CHECK(session.DialValues(0)[0] == 0.4f);
+        session.ResetDials(0);
+        session.RenderStems();
+        const std::vector<float> again = MixAll(player, session.LengthFrames());
+        CHECK(again.size() == before.size() && MaxDifference(before, again, before.size()) < 1e-6f);
+
+        // A new instrument takes its own dials; the drum kit has none.
+        session.SetInstrument(0, "Soft Pad");
+        CHECK(session.DialValues(0).size() == 4);
+        session.SetInstrument(0, StudioSession::kDrumKit);
+        CHECK(session.DialValues(0).empty());
+        session.SetSolo(0, false);
+
+        // Master -6 dB halves (0.501) what is heard.
+        session.SetInstrument(0, "Flute");
+        session.RenderStems();
+        const std::vector<float> full = MixAll(player, session.LengthFrames());
+        session.SetMasterDb(-6.0f);
+        const std::vector<float> half = MixAll(player, session.LengthFrames());
+        CHECK(std::fabs(ChannelPeak(half, 0) / std::max(1e-6f, ChannelPeak(full, 0)) - 0.501187f) < 1e-3f);
+        session.SetMasterDb(0.0f);
+    }
+
     void TestExport()
     {
         std::printf("[Test] WAV and MIDI export ...\n");
@@ -247,6 +302,7 @@ int main()
     TestSoloAndPan();
     TestPlayhead();
     TestTempoAndInstrument();
+    TestDialsAndMaster();
     TestExport();
     if (g_Failures == 0)
     {

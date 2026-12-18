@@ -1,5 +1,10 @@
 #include "StudioWindow.h"
 
+#include "StudioGraph.h"
+#include "StudioPanels.h"
+
+#include <NoxUI/Layout/UIWrapBox.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -61,15 +66,15 @@ namespace NoxStudio
             return group;
         }
 
-        Ref<NoxUI::UIStackBox> Row(const char* styleClass)
+        Ref<NoxUI::UIStackBox> Box(UIOrientation orientation, const char* styleClass, bool background = true)
         {
-            auto row = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
-            row->StyleClass = styleClass;
-            row->DrawBackground = true;
-            row->PaddingFromStyle = true;
-            row->WidthMode = UISizeMode::Fill;
-            row->HeightMode = UISizeMode::Auto;
-            return row;
+            auto box = MakeUI<NoxUI::UIStackBox>(orientation, 0.0f);
+            box->StyleClass = styleClass;
+            box->DrawBackground = background;
+            box->PaddingFromStyle = true;
+            box->WidthMode = UISizeMode::Fill;
+            box->HeightMode = UISizeMode::Auto;
+            return box;
         }
 
         Ref<NoxUI::UIElement> Filler()
@@ -99,9 +104,6 @@ namespace NoxStudio
             return item;
         }
 
-        glm::vec4 Vec(const NoxUI::UIColor& c) { return { c.r, c.g, c.b, c.a }; }
-
-        // A track's colour: the theme tokens StudioTrack0 .. StudioTrack5, in turn.
         std::string TrackToken(size_t track) { return "StudioTrack" + std::to_string(track % 6); }
 
         std::string TimeText(double seconds)
@@ -113,248 +115,112 @@ namespace NoxStudio
             return text;
         }
 
-        // "Bar 3 . 2": 4/4, counted from 1 (as every DAW counts).
+        // "3.2": bar . beat, 4/4, counted from 1 (as every DAW counts).
         std::string BarText(double beats)
         {
             beats = std::max(0.0, beats);
-            const int bar = static_cast<int>(beats / 4.0) + 1;
-            const int beat = static_cast<int>(std::fmod(beats, 4.0)) + 1;
             char text[32];
-            std::snprintf(text, sizeof(text), "%d.%d", bar, beat);
+            std::snprintf(text, sizeof(text), "%d.%d", static_cast<int>(beats / 4.0) + 1, static_cast<int>(std::fmod(beats, 4.0)) + 1);
             return text;
         }
 
-        std::string DbText(float db)
-        {
-            char text[24];
-            if (db <= -59.95f)
-                std::snprintf(text, sizeof(text), "-inf dB");
-            else
-                std::snprintf(text, sizeof(text), "%+.1f dB", db);
-            return text;
-        }
-
-        std::string PanText(float pan)
-        {
-            const int amount = static_cast<int>(std::lround(std::abs(pan) * 100.0f));
-            if (amount == 0)
-                return "C";
-            return (pan < 0.0f ? "L " : "R ") + std::to_string(amount);
-        }
-
-        // ---- The time axis shared by the ruler and the lanes: the whole song (to its last bar) across the width ----
-        struct TimeAxis
-        {
-            float Left = 0.0f;
-            float Width = 1.0f;
-            double Beats = 4.0;
-
-            float X(double beats) const { return Left + static_cast<float>(beats / Beats) * Width; }
-            double BeatsAt(float x) const { return std::clamp(static_cast<double>((x - Left) / std::max(1.0f, Width)), 0.0, 1.0) * Beats; }
-        };
-
-        // A strip that seeks where it is clicked or dragged, and draws the playhead.
-        class TimeStrip : public NoxUI::UIElement
+        // A tab of the window's own tab rows: the theme's "Tab" / "Tab.active" look and, with the theme setting
+        // "tab_indicator: underline", the line under the open tab (as UITabPanel draws it).
+        class StudioTab final : public NoxUI::UIButton
         {
         public:
-            TimeStrip(StudioSession& session, StudioPlayer& player) : m_Session(session), m_Player(player)
+            StudioTab(const std::string& text, const char* icon, std::function<void()> onClick)
+                : UIButton(text, std::move(onClick))
             {
-                HitTestMode = NoxUI::UIHitTestMode::Self;
-                WidthMode = UISizeMode::Fill;
-                HeightMode = UISizeMode::Fill;
+                StyleClass = "Tab";
+                Icon = icon ? icon : "";
+                AutoIcon = false;
+                WidthMode = UISizeMode::Auto;
+                HeightMode = UISizeMode::Auto;
+            }
+            void SetActive(bool active)
+            {
+                const char* cls = active ? "Tab.active" : "Tab";
+                if (StyleClass != cls)
+                    StyleClass = cls;
             }
 
-            bool OnPointerDown(const NoxUI::UIPointerEvent& e) override
+        protected:
+            void OnPaint(NoxUI::UIDrawList& d, const NoxUI::UITheme& theme) override
             {
-                if (e.Button != 1)
-                    return false;
-                m_Dragging = true;
-                SeekTo(e.Position.x);
-                return true;
+                UIButton::OnPaint(d, theme);
+                if (StyleClass != "Tab.active" || theme.GetSetting("tab_indicator") != "underline")
+                    return;
+                const NoxUI::UIRect& b = GetBounds();
+                const NoxUI::UIStyleBox& style = GetResolvedStyle();
+                const float inset = std::min(style.Metric("underline_inset", 10.0f), b.Width() * 0.2f);
+                const float thickness = std::max(style.Metric("underline_height", 2.0f), 1.0f);
+                const NoxUI::UIColor accent = theme.GetToken("Accent", { 1.0f, 1.0f, 1.0f, 1.0f });
+                const NoxUI::UIColor line = theme.GetToken("TabUnderline", accent);
+                d.AddRoundedRect({ b.Min.x + inset, b.Max.y - thickness }, { b.Max.x - inset, b.Max.y }, { line.r, line.g, line.b, line.a },
+                                 glm::vec4(0.0f));
             }
-            bool OnPointerMove(const NoxUI::UIPointerEvent& e) override
+        };
+
+        // A row of a list that does something when clicked (the cells are its children); hovered and "on" from the theme.
+        class ClickRow final : public NoxUI::UIStackBox
+        {
+        public:
+            explicit ClickRow(std::function<void()> onClick)
+                : UIStackBox(UIOrientation::Horizontal, 0.0f), m_OnClick(std::move(onClick))
             {
-                if (!m_Dragging)
-                    return false;
-                SeekTo(e.Position.x);
-                return true;
+                DrawBackground = true;
+                PaddingFromStyle = true;
+                WidthMode = UISizeMode::Fill;
+                HeightMode = UISizeMode::Auto;
             }
+            bool OnPointerDown(const NoxUI::UIPointerEvent& e) override { return e.Button == 1; }
             bool OnPointerUp(const NoxUI::UIPointerEvent& e) override
             {
-                if (e.Button != 1 || !m_Dragging)
-                    return false;
-                m_Dragging = false;
+                if (e.Button == 1 && GetBounds().Contains(e.Position) && m_OnClick)
+                    m_OnClick();
+                return e.Button == 1;
+            }
+            bool OnPointerMove(const NoxUI::UIPointerEvent&) override
+            {
+                SetHover(true);
                 return true;
             }
-
-        protected:
-            TimeAxis Axis() const
+            bool OnPointerLeave(const NoxUI::UIPointerEvent&) override
             {
-                const NoxUI::UIRect& b = GetBounds();
-                return { b.Min.x, std::max(1.0f, b.Width()), std::max(4.0, m_Session.LoopBeats()) };
+                SetHover(false);
+                return true;
             }
-
-            void OnPoll() override
-            {
-                const double beats = m_Session.FramesToBeats(m_Player.Position());
-                m_PlayheadX = std::round(Axis().X(beats));
-            }
-
-            void SeekTo(float x)
-            {
-                m_Player.Seek(m_Session.BeatsToFrames(Axis().BeatsAt(x)));
-            }
-
-            void DrawPlayhead(NoxUI::UIDrawList& d, const NoxUI::UITheme& theme) const
-            {
-                const NoxUI::UIRect& b = GetBounds();
-                if (m_PlayheadX < b.Min.x - 1.0f || m_PlayheadX > b.Max.x + 1.0f)
-                    return;
-                d.AddRoundedRect({ m_PlayheadX - 0.5f, b.Min.y }, { m_PlayheadX + 1.0f, b.Max.y },
-                                 Vec(theme.GetToken("StudioPlayhead", { 1.0f, 0.98f, 0.93f, 1.0f })), glm::vec4(0.0f));
-            }
-
-            StudioSession& m_Session;
-            StudioPlayer& m_Player;
-            float m_PlayheadX = 0.0f;
-            bool m_Dragging = false;
-        };
-
-        // The bar numbers over the lanes (click or drag to move the playhead).
-        class TimelineRuler final : public TimeStrip
-        {
-        public:
-            NOXUI_STATE_HASH(TimelineRuler)
-            TimelineRuler(StudioSession& session, StudioPlayer& player, const StudioWindow& window)
-                : TimeStrip(session, player), m_Window(window)
-            {
-                StyleClass = "StudioRuler";
-                HeightMode = UISizeMode::Auto;
-                Tooltip = "Click or drag to move the playhead";
-            }
-
-        protected:
-            NoxUI::UIVec2 ComputeDesiredSize() override
-            {
-                const float font = std::max(10.0f, GetResolvedStyle().FontSize);
-                return { MinSize.x, std::max(MinSize.y, font + 10.0f) };
-            }
-
-            void OnPaint(NoxUI::UIDrawList& d, const NoxUI::UITheme& theme) override
-            {
-                const NoxUI::UIRect& b = GetBounds();
-                const TimeAxis axis = Axis();
-                const float font = std::max(10.0f, GetResolvedStyle().FontSize);
-                const glm::vec4 text = Vec(theme.GetToken("TextMuted", { 0.44f, 0.48f, 0.55f, 1.0f }));
-                const glm::vec4 tick = Vec(theme.GetToken("Border", { 0.18f, 0.21f, 0.26f, 1.0f }));
-                const Ref<NoxUI::UIFont> fontAsset = NoxUI::UIFont::GetDefault();
-                const int bars = static_cast<int>(std::ceil(axis.Beats / 4.0));
-                // Every bar gets a tick; numbers skip bars when they would crowd (at least two digits' room apart).
-                const float barWidth = axis.Width / std::max(1, bars);
-                const float numberRoom = NoxUI::UILabel::MeasureText("000", fontAsset, font).x + 6.0f;
-                const int every = std::max(1, static_cast<int>(std::ceil(numberRoom / std::max(1.0f, barWidth))));
-                for (int bar = 0; bar < bars; ++bar)
-                {
-                    const float x = std::round(axis.X(bar * 4.0));
-                    const bool numbered = bar % every == 0;
-                    d.AddRoundedRect({ x, numbered ? b.Min.y + 2.0f : b.Max.y - 6.0f }, { x + 1.0f, b.Max.y }, tick, glm::vec4(0.0f));
-                    if (numbered)
-                        d.AddText(std::to_string(bar + 1), fontAsset, { x + 4.0f, b.Min.y + (b.Height() - font) * 0.5f }, font, text);
-                }
-                DrawPlayhead(d, theme);
-            }
+            std::string BaseVariant; // "on" for the selected track's instrument
 
         private:
-            const StudioWindow& m_Window;
+            void SetHover(bool hover)
+            {
+                const std::string v = BaseVariant.empty() ? (hover ? "hover" : "") : BaseVariant;
+                if (StyleVariant != v)
+                    StyleVariant = v;
+            }
+            std::function<void()> m_OnClick;
         };
 
-        void TimelineRuler::HashState(NoxUI::UIStateHasher& h) const
+        // A card: a tab row with one tab (title and icon), then the content.
+        Ref<NoxUI::UIStackBox> Card(const std::string& title, const char* icon, Ref<NoxUI::UIStackBox>* outTabRow = nullptr)
         {
-            UIElement::HashState(h);
-            h(m_Window.SongRevision(), m_PlayheadX);
-        }
-
-        // A track's notes over time: each note a bar at its pitch (the track's lowest key at the bottom, its highest at the top),
-        // a line every bar, the playhead. Click or drag to move the playhead. Muted (or not soloed while others are) tracks are dimmed.
-        class TrackLane final : public TimeStrip
-        {
-        public:
-            NOXUI_STATE_HASH(TrackLane)
-            TrackLane(StudioSession& session, StudioPlayer& player, const StudioWindow& window, size_t track)
-                : TimeStrip(session, player), m_Window(window), m_Track(track)
-            {
-                StyleClass = "StudioLane";
-                DrawBackground = true;
-                Tooltip = "Click or drag to move the playhead";
-            }
-
-        protected:
-            NoxUI::UIVec2 ComputeDesiredSize() override { return { MinSize.x, MinSize.y }; }
-
-            void OnPoll() override
-            {
-                TimeStrip::OnPoll();
-                const TrackMix& mix = m_Player.Track(static_cast<uint32_t>(m_Track));
-                m_Silent = mix.Mute.load() || (m_Session.AnySolo() && !mix.Solo.load());
-            }
-
-            void OnPaint(NoxUI::UIDrawList& d, const NoxUI::UITheme& theme) override
-            {
-                UIElement::OnPaint(d, theme); // (the lane's fill and corners: StudioLane)
-                if (m_Track >= m_Session.TrackCount())
-                    return;
-                const NoxUI::UIRect& b = GetBounds();
-                const TimeAxis axis = Axis();
-                d.PushClipRect(b.Min, b.Max);
-
-                const glm::vec4 barLine = Vec(theme.GetToken("Border", { 0.18f, 0.21f, 0.26f, 1.0f }));
-                for (double beat = 4.0; beat < axis.Beats; beat += 4.0)
-                {
-                    const float x = std::round(axis.X(beat));
-                    d.AddRoundedRect({ x, b.Min.y }, { x + 1.0f, b.Max.y }, barLine, glm::vec4(0.0f));
-                }
-
-                const NoxAudio::MusicTrack& track = m_Session.Track(m_Track);
-                if (!track.Notes.empty())
-                {
-                    int lowKey = track.Notes.front().Key, highKey = lowKey;
-                    for (const NoxAudio::MusicNote& note : track.Notes)
-                    {
-                        lowKey = std::min(lowKey, note.Key);
-                        highKey = std::max(highKey, note.Key);
-                    }
-                    // At least an octave of room, so a melody of three notes does not fill the lane top to bottom.
-                    const int span = std::max(12, highKey - lowKey + 1);
-                    const int bottomKey = lowKey - (span - (highKey - lowKey + 1)) / 2;
-                    const float pad = std::max(3.0f, b.Height() * 0.1f);
-                    const float rowHeight = (b.Height() - 2.0f * pad) / static_cast<float>(span);
-                    const float noteHeight = std::clamp(rowHeight, 2.0f, 6.0f);
-                    glm::vec4 color = Vec(theme.GetToken(TrackToken(m_Track), { 0.42f, 0.8f, 1.0f, 1.0f }));
-                    if (m_Silent)
-                        color.a *= 0.3f;
-                    for (const NoxAudio::MusicNote& note : track.Notes)
-                    {
-                        const float x0 = axis.X(note.Start);
-                        const float x1 = std::max(x0 + 2.0f, axis.X(note.Start + note.Length) - 1.0f);
-                        const float yCenter = b.Max.y - pad - (static_cast<float>(note.Key - bottomKey) + 0.5f) * rowHeight;
-                        d.AddRoundedRect({ x0, yCenter - noteHeight * 0.5f }, { x1, yCenter + noteHeight * 0.5f }, color,
-                                         glm::vec4(std::min(2.0f, noteHeight * 0.5f)));
-                    }
-                }
-                DrawPlayhead(d, theme);
-                d.PopClipRect();
-            }
-
-        private:
-            const StudioWindow& m_Window;
-            size_t m_Track;
-            bool m_Silent = false;
-        };
-
-        void TrackLane::HashState(NoxUI::UIStateHasher& h) const
-        {
-            UIElement::HashState(h);
-            h(m_Window.SongRevision(), m_Track, m_PlayheadX, m_Silent);
+            auto card = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+            card->StyleClass = "StudioCard";
+            card->DrawBackground = true;
+            card->PaddingFromStyle = true;
+            card->ClipChildren = true;
+            card->WidthMode = UISizeMode::Fill;
+            card->HeightMode = UISizeMode::Fill;
+            auto tabs = Box(UIOrientation::Horizontal, "TabBar");
+            auto tab = MakeUI<StudioTab>(title, icon, std::function<void()>{});
+            tab->SetActive(true);
+            tabs->AddChild(tab);
+            card->AddChild(tabs);
+            if (outTabRow)
+                *outTabRow = tabs;
+            return card;
         }
     }
 
@@ -385,31 +251,78 @@ namespace NoxStudio
         m_Root->WidthMode = UISizeMode::Fill;
         m_Root->HeightMode = UISizeMode::Fill;
         m_Root->AddChild(BuildMenuBar());
-        m_Root->AddChild(BuildTransport());
 
-        // The ruler, over the lanes: a header-wide gap at its left (the same theme width as the track headers).
-        auto rulerRow = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
-        rulerRow->StyleClass = "StudioRulerRow";
-        rulerRow->PaddingFromStyle = true;
-        rulerRow->WidthMode = UISizeMode::Fill;
-        rulerRow->HeightMode = UISizeMode::Auto;
-        auto rulerGap = Text("TRACKS", "StudioRulerHeading");
-        rulerGap->StyleClasses = { "StudioTrackHeaderWidth" };
-        rulerGap->WidthMode = UISizeMode::Auto;
-        rulerRow->AddChild(rulerGap);
-        rulerRow->AddChild(MakeUI<TimelineRuler>(m_Session, m_Player, *this));
-        m_Root->AddChild(rulerRow);
+        // Concept D: the graph with the panel of the node you clicked on top; under it Instruments, the Mixer and Export. The
+        // borders between them can be dragged (the graph / the rows under it, the graph / its panel), as in every DAW.
+        auto body = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        body->StyleClass = "StudioBody";
+        body->PaddingFromStyle = true;
+        body->WidthMode = UISizeMode::Fill;
+        body->HeightMode = UISizeMode::Fill;
 
-        m_Tracks = MakeUI<NoxUI::UIScrollView>();
-        m_Tracks->StyleClass = "StudioTracks";
-        m_Tracks->PaddingFromStyle = true;
-        m_Tracks->WidthMode = UISizeMode::Fill;
-        m_Tracks->HeightMode = UISizeMode::Fill;
-        m_Root->AddChild(m_Tracks);
+        auto bottom = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        bottom->StyleClass = "StudioBottom";
+        bottom->PaddingFromStyle = true;
+        bottom->WidthMode = UISizeMode::Fill;
+        bottom->HeightMode = UISizeMode::Fill;
+        bottom->AddChild(BuildInstrumentList());
+        // The Mixer and Export: two tabs of one card (concept D stacks them; one screen has not the height for both).
+        Ref<NoxUI::UIStackBox> rightTabs;
+        auto right = Card("Mixer", "lucide:sliders-vertical", &rightTabs);
+        right->StyleClasses = { "StudioRightWidth" };
+        right->WidthMode = UISizeMode::Auto;
+        auto mixer = BuildMixer();
+        auto exports = BuildExport();
+        auto exportTab = MakeUI<StudioTab>("Export for Nox Engine", "lucide:upload", [this]() { m_ShowExport = true; m_Context.RequestRedraw(); });
+        rightTabs->AddChild(exportTab);
+        {
+            auto* mixerTab = static_cast<StudioTab*>(rightTabs->GetChildren().front().get());
+            mixerTab->OnClick = [this]() { m_ShowExport = false; m_Context.RequestRedraw(); };
+            NoxUI::UIElement* mixerRaw = mixer.get();
+            NoxUI::UIElement* exportRaw = exports.get();
+            StudioTab* exportTabRaw = exportTab.get();
+            NoxUI::AppendSync(*right, [this, mixerTab, exportTabRaw, mixerRaw, exportRaw]()
+            {
+                mixerTab->SetActive(!m_ShowExport);
+                exportTabRaw->SetActive(m_ShowExport);
+                mixerRaw->Visible = !m_ShowExport;
+                exportRaw->Visible = m_ShowExport;
+            });
+        }
+        right->AddChild(mixer);
+        right->AddChild(exports);
+        bottom->AddChild(right);
+
+        auto split = MakeUI<NoxUI::UISplitter>(UIOrientation::Vertical, 0.7f);
+        split->WidthMode = UISizeMode::Fill;
+        split->HeightMode = UISizeMode::Fill;
+        split->SetPanes(BuildGraphCard(), bottom);
+        body->AddChild(split);
+        m_Root->AddChild(body);
         m_Root->AddChild(BuildFooter());
 
-        NoxUI::AppendSync(*m_Root, [this]() { PollMeters(); });
-        RebuildTracks();
+        NoxUI::AppendSync(*m_Root, [this]()
+        {
+            PollMeters();
+            // The panel's content follows the tab and the track it shows (and the track's instrument).
+            std::string key = std::to_string(static_cast<int>(m_PanelTab)) + "/" + std::to_string(m_PanelTrack) + "/" + std::to_string(m_SongRevision);
+            if (m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount())
+                key += "/" + m_Session.Track(static_cast<size_t>(m_PanelTrack)).Instrument;
+            if (key != m_PanelBuiltFor)
+            {
+                m_PanelBuiltFor = key;
+                m_Context.Defer([this]() { RebuildPanel(); });
+            }
+        });
+        RebuildMixer();
+    }
+
+    StudioWindow::~StudioWindow() = default;
+
+    std::string StudioWindow::TrackLabel(size_t track) const
+    {
+        const std::string& name = m_Session.Track(track).Name;
+        return name.empty() ? "Track " + std::to_string(track + 1) : name;
     }
 
     Ref<NoxUI::UIElement> StudioWindow::BuildMenuBar()
@@ -441,7 +354,7 @@ namespace NoxStudio
 
             NoxUI::UIMenuItem exportWav = MenuItem("Export WAV...", "Ctrl+E");
             exportWav.Enabled = m_Session.TrackCount() > 0;
-            exportWav.Tooltip = "The mix as you hear it (gain, pan, mute, solo) as a 16-bit stereo WAV";
+            exportWav.Tooltip = "The mix as you hear it (dials, gain, pan, mute, solo, master) as a 16-bit stereo WAV";
             exportWav.OnTrigger = [this]() { if (m_Host.ShowExportWav) m_Host.ShowExportWav(); };
             items.push_back(exportWav);
 
@@ -477,25 +390,134 @@ namespace NoxStudio
             items.push_back(loop);
             return items;
         });
+
+        bar->AddDynamicMenu("View", [this]()
+        {
+            std::vector<NoxUI::UIMenuItem> items;
+            NoxUI::UIMenuItem fit = MenuItem("Fit Graph", "F");
+            fit.OnTrigger = [this]() { m_Graph->FitAll(); };
+            items.push_back(fit);
+            NoxUI::UIMenuItem roll = MenuItem("Piano Roll");
+            roll.OnTrigger = [this]() { ShowPanel(PanelTab::PianoRoll, std::max(0, m_PanelTrack)); };
+            items.push_back(roll);
+            NoxUI::UIMenuItem instrument = MenuItem("Instrument Dials");
+            instrument.OnTrigger = [this]() { ShowPanel(PanelTab::Instrument, std::max(0, m_PanelTrack)); };
+            items.push_back(instrument);
+            return items;
+        });
         return bar;
     }
 
-    Ref<NoxUI::UIElement> StudioWindow::BuildTransport()
+    Ref<NoxUI::UIElement> StudioWindow::BuildGraphCard()
     {
-        auto strip = Row("ToolStrip");
+        Ref<NoxUI::UIStackBox> tabRow;
+        auto card = Card("Song", "lucide:workflow", &tabRow);
+        {
+            // The tab's title is the song's name.
+            NoxUI::UIButton* tab = static_cast<NoxUI::UIButton*>(tabRow->GetChildren().front().get());
+            NoxUI::AppendSync(*tab, [this, tab]()
+            {
+                std::string name = m_Session.Song().Name.empty() ? m_Session.SourceName() : m_Session.Song().Name;
+                if (name.empty())
+                    name = "No song";
+                if (tab->GetText() != name)
+                    tab->SetText(name);
+            });
+        }
+        card->AddChild(BuildToolStrip());
+
+        m_Graph = MakeUI<StudioGraphView>(m_Session, m_Player);
+        m_Graph->TrackLevel = [this](size_t track)
+        {
+            const NoxUI::UILevelMeter::Values& v = m_TrackMeters[track % StudioPlayer::kMaxTracks].Shown;
+            return std::max(v.PeakLeft, v.PeakRight);
+        };
+        m_Graph->OnSelected = [this](StudioGraphView::NodeKind kind, int track)
+        {
+            if (kind == StudioGraphView::NodeKind::Clip)
+                ShowPanel(PanelTab::PianoRoll, track);
+            else if (kind == StudioGraphView::NodeKind::Instrument)
+                ShowPanel(PanelTab::Instrument, track);
+        };
+        m_Graph->OnDialCommitted = [this](size_t track)
+        {
+            m_Context.Defer([this, track]() { RenderChanged(TrackLabel(track) + ": " + m_Session.Track(track).Instrument + " dial"); });
+        };
+
+        // The panel under the graph: its tabs, then the content of the open one.
+        auto tabs = Box(UIOrientation::Horizontal, "StudioPanelTabs");
+        auto makeTab = [this](const char* icon, PanelTab tab)
+        {
+            auto button = MakeUI<StudioTab>("", icon, [this, tab]() { ShowPanel(tab, m_PanelTrack); });
+            StudioTab* raw = button.get();
+            NoxUI::AppendSync(*button, [this, raw, tab]()
+            {
+                raw->SetActive(m_PanelTab == tab);
+                std::string text;
+                const bool hasTrack = m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount();
+                if (tab == PanelTab::PianoRoll)
+                    text = hasTrack ? "Piano Roll \xC2\xB7 " + TrackLabel(static_cast<size_t>(m_PanelTrack)) : std::string("Piano Roll");
+                else
+                {
+                    const NoxAudio::MusicTrack* t = hasTrack ? &m_Session.Track(static_cast<size_t>(m_PanelTrack)) : nullptr;
+                    text = t ? (t->Drums ? std::string(StudioSession::kDrumKit) : t->Instrument) + " \xC2\xB7 " + TrackLabel(static_cast<size_t>(m_PanelTrack))
+                             : std::string("Instrument");
+                }
+                if (raw->GetText() != text)
+                    raw->SetText(text);
+            });
+            return button;
+        };
+        m_TabRoll = makeTab("lucide:piano", PanelTab::PianoRoll);
+        m_TabInstrument = makeTab("lucide:workflow", PanelTab::Instrument);
+        tabs->AddChild(m_TabRoll);
+        tabs->AddChild(m_TabInstrument);
+        tabs->AddChild(Filler());
+        m_PanelHint = Text("shows the node you clicked", "StudioPanelHint");
+        tabs->AddChild(m_PanelHint);
+        auto panel = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        panel->WidthMode = UISizeMode::Fill;
+        panel->HeightMode = UISizeMode::Fill;
+        panel->AddChild(tabs);
+
+        m_PanelHost = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        m_PanelHost->StyleClass = "StudioDock";
+        m_PanelHost->DrawBackground = true;
+        m_PanelHost->PaddingFromStyle = true;
+        m_PanelHost->ClipChildren = true;
+        m_PanelHost->WidthMode = UISizeMode::Fill;
+        m_PanelHost->HeightMode = UISizeMode::Fill;
+        panel->AddChild(m_PanelHost);
+
+        auto split = MakeUI<NoxUI::UISplitter>(UIOrientation::Vertical, 0.6f);
+        split->WidthMode = UISizeMode::Fill;
+        split->HeightMode = UISizeMode::Fill;
+        split->DividerThickness = 4.0f;
+        split->SetPanes(m_Graph, panel);
+        card->AddChild(split);
+
+        m_PianoRoll = MakeUI<PianoRollView>(m_Session, m_Player);
+        return card;
+    }
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildToolStrip()
+    {
+        auto strip = Box(UIOrientation::Horizontal, "ToolStrip");
 
         auto start = ToolButton("Go to Start", "lucide:skip-back", "Go to Start (Home)", true, [this]() { GoToStart(); });
-        auto play = ToolButton("Play", "lucide:play", "Play / Pause (Space)", true, [this]() { TogglePlay(); });
+        auto play = ToolButton("Play", "lucide:play", "Play / Pause (Space)", false, [this]() { TogglePlay(); });
+        play->StyleClasses = { "StudioPlay" };
         {
             NoxUI::UIButton* raw = play.get();
             NoxUI::AppendSync(*play, [this, raw]()
             {
-                const char* icon = m_Player.IsPlaying() ? "lucide:pause" : "lucide:play";
+                const bool playing = m_Player.IsPlaying();
+                const char* icon = playing ? "lucide:pause" : "lucide:play";
                 if (raw->Icon != icon)
                     raw->Icon = icon;
-                const char* variant = m_Player.IsPlaying() ? "on" : "";
-                if (raw->StyleVariant != variant)
-                    raw->StyleVariant = variant;
+                const char* text = playing ? "Pause" : "Play";
+                if (raw->GetText() != text)
+                    raw->SetText(text);
             });
         }
         auto stop = ToolButton("Stop", "lucide:square", "Stop: pause and go back to the start", true, [this]() { m_Player.Stop(); });
@@ -504,7 +526,6 @@ namespace NoxStudio
         SyncVariant(loop, [this]() { return m_Player.IsLooping() ? "on" : ""; });
         strip->AddChild(Group("ToolGroup", { start, play, stop, loop }));
 
-        // Time and bar, as the playhead moves.
         auto time = Text("0:00.0", "StudioTime");
         time->StyleClasses = { "StudioTimeWidth" };
         time->Tooltip = "Playhead / song length (minutes:seconds)";
@@ -529,7 +550,6 @@ namespace NoxStudio
         strip->AddChild(Group("ToolGroup", { bar }));
 
         // Tempo: drag or type; the song renders again when the drag is let go.
-        auto tempoLabel = Text("Tempo", "StudioFieldLabel");
         auto tempo = MakeUI<NoxUI::UIDragScalar>(static_cast<float>(m_Session.Song().Tempo), 0.25f);
         tempo->Min = 20.0f;
         tempo->Max = 400.0f;
@@ -561,166 +581,213 @@ namespace NoxStudio
                     raw->Value = bpm;
             });
         }
-        strip->AddChild(Group("ToolGroup", { tempoLabel, tempo }));
-
+        strip->AddChild(Group("ToolGroup", { Text("Tempo", "StudioFieldLabel"), tempo }));
         strip->AddChild(Filler());
-
-        auto songName = Text("", "StudioSongName");
-        {
-            NoxUI::UILabel* raw = songName.get();
-            NoxUI::AppendSync(*songName, [this, raw]()
-            {
-                const std::string& name = m_Session.Song().Name.empty() ? m_Session.SourceName() : m_Session.Song().Name;
-                if (raw->Text != name)
-                    raw->Text = name;
-            });
-        }
-        strip->AddChild(songName);
-
-        // The master meter: what goes to the speakers (RMS filled, the peak a line).
-        auto masterLabel = Text("Master", "StudioFieldLabel");
-        auto master = MakeUI<NoxUI::UILevelMeter>(UIOrientation::Horizontal);
-        master->MinDb = kMeterMinDb;
-        master->MaxDb = kMeterMaxDb;
-        master->StyleClasses = { "StudioMasterMeter" };
-        master->VAlign = UIAlignment::Center;
-        master->Source = [this]() { return m_MasterMeter.Shown; };
-        strip->AddChild(Group("ToolGroup", { masterLabel, master }));
+        auto fit = ToolButton("Fit", "lucide:scan", "Fit the whole graph in view (F). Wheel: zoom; drag the empty canvas: pan", false,
+                              [this]() { m_Graph->FitAll(); });
+        strip->AddChild(Group("ToolGroup", { fit }));
         return strip;
     }
 
-    Ref<NoxUI::UIElement> StudioWindow::BuildTrackRow(size_t index)
+    Ref<NoxUI::UIElement> StudioWindow::BuildMixer()
     {
-        const NoxAudio::MusicTrack& track = m_Session.Track(index);
-        const uint32_t slot = static_cast<uint32_t>(index);
+        auto scroll = MakeUI<NoxUI::UIScrollView>();
+        scroll->StyleClass = "StudioMixerScroll";
+        scroll->PaddingFromStyle = true;
+        scroll->WidthMode = UISizeMode::Fill;
+        scroll->HeightMode = UISizeMode::Fill;
+        auto strips = MakeUI<NoxUI::UIWrapBox>();
+        strips->StyleClass = "StudioStrips";
+        strips->WidthMode = UISizeMode::Fill;
+        strips->HeightMode = UISizeMode::Auto;
+        scroll->AddChild(strips);
+        m_MixerStrips = strips;
+        return scroll;
+    }
 
-        auto row = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
-        row->StyleClass = "StudioTrackRow";
-        row->DrawBackground = true;
-        row->PaddingFromStyle = true;
-        row->WidthMode = UISizeMode::Fill;
-        row->HeightMode = UISizeMode::Auto;
+    Ref<NoxUI::UIElement> StudioWindow::BuildStrip(int track)
+    {
+        const bool master = track < 0;
+        const size_t t = static_cast<size_t>(std::max(0, track));
+        auto strip = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        strip->StyleClass = "StudioStrip";
+        strip->DrawBackground = true;
+        strip->PaddingFromStyle = true;
+        strip->WidthMode = UISizeMode::Auto;
+        strip->HeightMode = UISizeMode::Auto;
 
-        auto header = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 8.0f);
-        header->StyleClass = "StudioTrackHeader";
-        header->StyleClasses = { "StudioTrackHeaderWidth" };
-        header->PaddingFromStyle = true;
-        header->HeightMode = UISizeMode::Auto;
-        header->VAlign = UIAlignment::Center;
-
-        // Name, instrument, mute / solo (one column).
-        auto column = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 4.0f);
-        column->StyleClass = "StudioTrackColumn";
-        column->WidthMode = UISizeMode::Fill;
-        column->VAlign = UIAlignment::Center;
-
-        auto nameRow = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 6.0f);
-        nameRow->WidthMode = UISizeMode::Fill;
-        auto swatch = MakeUI<NoxUI::UIElement>();
-        swatch->StyleClass = "StudioTrackSwatch";
-        swatch->StyleVariant = TrackToken(index);
-        swatch->DrawBackground = true;
-        swatch->VAlign = UIAlignment::Center;
-        swatch->HitTestMode = NoxUI::UIHitTestMode::None;
-        nameRow->AddChild(swatch);
-        auto name = Text(track.Name.empty() ? "Track " + std::to_string(index + 1) : track.Name, "StudioTrackName");
+        auto name = Text(master ? std::string("Master") : TrackLabel(t), "StudioStripName");
         name->WidthMode = UISizeMode::Fill;
-        name->Tooltip = name->Text + " (" + std::to_string(track.Notes.size()) + " notes)";
+        name->Tooltip = master ? std::string("What goes to the speakers and into Export WAV") : TrackLabel(t) + " (" + m_Session.Track(t).Instrument + ")";
         name->HitTestMode = NoxUI::UIHitTestMode::Self;
-        nameRow->AddChild(name);
-        column->AddChild(nameRow);
+        strip->AddChild(name);
+        // The line under the name: the track's colour (the master's in the label colour).
+        auto line = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        line->StyleClass = "StudioStripLine";
+        line->StyleVariant = master ? "" : TrackToken(t);
+        line->DrawBackground = true;
+        line->WidthMode = UISizeMode::Fill;
+        line->HeightMode = UISizeMode::Auto;
+        line->HitTestMode = NoxUI::UIHitTestMode::None;
+        strip->AddChild(line);
 
-        std::vector<std::string> choices = StudioSession::InstrumentChoices();
-        const std::string current = track.Drums ? StudioSession::kDrumKit : track.Instrument;
-        int selected = 0;
-        bool known = false;
-        for (size_t i = 0; i < choices.size(); ++i)
-            if (choices[i] == current)
-            {
-                selected = static_cast<int>(i);
-                known = true;
-            }
-        if (!known && !current.empty())
-        {
-            choices.insert(choices.begin(), current); // (a name the file gave that is not built in: kept, shown first)
-            selected = 0;
-        }
-        auto instrument = MakeUI<NoxUI::UIDropdown>(&m_Context, choices, selected);
-        instrument->WidthMode = UISizeMode::Fill;
-        instrument->StyleVariant = "inset";
-        instrument->Tooltip = "Instrument: the track is rendered again with it";
-        instrument->OnSelectionChanged = [this, index, choices](int choice)
-        {
-            if (choice < 0 || static_cast<size_t>(choice) >= choices.size() || index >= m_Session.TrackCount())
-                return;
-            const std::string pick = choices[static_cast<size_t>(choice)];
-            m_Context.Defer([this, index, pick]()
-            {
-                m_Session.SetInstrument(index, pick);
-                const double seconds = m_Session.RenderStems();
-                ++m_SongRevision;
-                char text[160];
-                std::snprintf(text, sizeof(text), "%s: %s (rendered in %.2f s)", m_Session.Track(index).Name.c_str(), pick.c_str(), seconds);
-                SetStatus(text);
-            });
-        };
-        column->AddChild(instrument);
-
-        auto toggles = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 2.0f);
-        toggles->WidthMode = UISizeMode::Fill;
-        auto mute = ToolButton("Mute", "lucide:volume-x", "Mute this track", false, [this, index]()
-        {
-            m_Session.SetMute(index, !m_Session.Track(index).Mute);
-        });
-        mute->WidthMode = UISizeMode::Fill;
-        SyncVariant(mute, [this, index]() { return index < m_Session.TrackCount() && m_Session.Track(index).Mute ? "danger" : ""; });
-        auto solo = ToolButton("Solo", "lucide:headphones", "Solo: hear only the soloed tracks", false, [this, slot, index]()
-        {
-            m_Session.SetSolo(index, !m_Player.Track(slot).Solo.load());
-        });
-        solo->WidthMode = UISizeMode::Fill;
-        SyncVariant(solo, [this, slot]() { return m_Player.Track(slot).Solo.load() ? "on" : ""; });
-        toggles->AddChild(mute);
-        toggles->AddChild(solo);
-        column->AddChild(toggles);
-        header->AddChild(column);
-
-        // Gain and pan knobs: drag up / down (Shift: finer), Ctrl+click back to 0 dB / centre.
-        auto gain = MakeUI<NoxUI::UIRotaryKnob>("Gain", track.GainDb, -60.0f, 12.0f, [this, index](float db) { m_Session.SetGainDb(index, db); });
-        gain->StyleClass = "StudioKnob";
-        gain->FormatValue = [](float db) { return DbText(db); };
-        gain->ResetOnCtrlClick = true;
-        gain->DefaultValue = 0.0f;
-        gain->Tooltip = "Gain (dB): drag up / down, Shift for finer steps, Ctrl+click for 0 dB";
-        gain->VAlign = UIAlignment::Center;
-        auto pan = MakeUI<NoxUI::UIRotaryKnob>("Pan", track.Pan, -1.0f, 1.0f, [this, index](float p) { m_Session.SetPan(index, p); });
-        pan->StyleClass = "StudioKnob";
-        pan->FormatValue = [](float p) { return PanText(p); };
-        pan->ResetOnCtrlClick = true;
-        pan->DefaultValue = 0.0f;
-        pan->Tooltip = "Pan: left / right (equal power); Ctrl+click for the centre";
-        pan->VAlign = UIAlignment::Center;
-        header->AddChild(gain);
-        header->AddChild(pan);
-
+        // Meter and fader side by side.
+        auto meterRow = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        meterRow->StyleClass = "StudioStripMeterRow";
+        meterRow->PaddingFromStyle = true;
+        meterRow->WidthMode = UISizeMode::Fill;
+        meterRow->HeightMode = UISizeMode::Auto;
+        meterRow->HAlign = UIAlignment::Center;
         auto meter = MakeUI<NoxUI::UILevelMeter>(UIOrientation::Vertical);
         meter->MinDb = kMeterMinDb;
         meter->MaxDb = kMeterMaxDb;
         meter->TickStepDb = 0.0f;
-        meter->StyleClasses = { "StudioTrackMeter" };
+        meter->StyleClasses = { "StudioStripMeter" };
         meter->HeightMode = UISizeMode::Fill;
-        meter->Source = [this, slot]() { return m_TrackMeters[slot % StudioPlayer::kMaxTracks].Shown; };
-        header->AddChild(meter);
-        row->AddChild(header);
+        if (master)
+            meter->Source = [this]() { return m_MasterMeter.Shown; };
+        else
+            meter->Source = [this, t]() { return m_TrackMeters[t % StudioPlayer::kMaxTracks].Shown; };
+        meterRow->AddChild(meter);
+        std::function<float()> get = master ? std::function<float()>([this]() { return m_Session.MasterDb(); })
+                                            : std::function<float()>([this, t]() { return t < m_Session.TrackCount() ? m_Session.Track(t).GainDb : 0.0f; });
+        std::function<void(float)> set = master ? std::function<void(float)>([this](float db) { m_Session.SetMasterDb(db); })
+                                                : std::function<void(float)>([this, t](float db) { m_Session.SetGainDb(t, db); });
+        auto fader = MakeUI<StudioFader>(get, set);
+        fader->StyleClasses = { "StudioFaderSize" };
+        meterRow->AddChild(fader);
+        strip->AddChild(meterRow);
 
-        auto lane = MakeUI<TrackLane>(m_Session, m_Player, *this, index);
-        row->AddChild(lane);
-        return row;
+        // The value: click to type, or drag.
+        auto value = MakeUI<NoxUI::UIDragScalar>(get(), 0.1f);
+        value->Min = StudioFader::kMinDb;
+        value->Max = StudioFader::kMaxDb;
+        value->Format = "{:.1f}";
+        value->Suffix = "dB";
+        value->StyleVariant = "inset";
+        value->StyleClasses = { "StudioStripValue" };
+        value->WidthMode = UISizeMode::Fill;
+        value->Tooltip = "Gain in dB: click to type a value, or drag";
+        value->OnChanged = set;
+        {
+            NoxUI::UIDragScalar* raw = value.get();
+            NoxUI::AppendSync(*value, [raw, get]()
+            {
+                const float db = get();
+                if (!raw->IsInteracting() && raw->Value != db)
+                    raw->Value = db;
+            });
+        }
+        strip->AddChild(value);
+
+        // Pan, mute, solo in one row (the master: none).
+        auto toggles = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        toggles->StyleClass = "StudioStripRow";
+        toggles->PaddingFromStyle = true;
+        toggles->WidthMode = UISizeMode::Fill;
+        toggles->HeightMode = UISizeMode::Auto;
+        if (!master)
+        {
+            auto pan = MakeUI<NoxUI::UIDragScalar>(m_Session.Track(t).Pan, 0.01f);
+            pan->Min = -1.0f;
+            pan->Max = 1.0f;
+            pan->Step = 0.01f;
+            pan->Format = "{:.2f}";
+            pan->TrimZeros = true;
+            pan->StyleVariant = "inset";
+            pan->StyleClasses = { "StudioStripToggle" };
+            pan->WidthMode = UISizeMode::Fill;
+            pan->Tooltip = "Pan: -1 left, 0 centre, 1 right (equal power). Drag, or click to type";
+            pan->OnChanged = [this, t](float p) { m_Session.SetPan(t, p); };
+            NoxUI::UIDragScalar* panRaw = pan.get();
+            NoxUI::AppendSync(*pan, [this, panRaw, t]()
+            {
+                if (t < m_Session.TrackCount() && !panRaw->IsInteracting() && panRaw->Value != m_Session.Track(t).Pan)
+                    panRaw->Value = m_Session.Track(t).Pan;
+            });
+            toggles->AddChild(pan);
+            auto mute = ToolButton("M", nullptr, "Mute this track", false, [this, t]() { m_Session.SetMute(t, !m_Session.Track(t).Mute); });
+            mute->StyleClasses = { "StudioStripToggle" };
+            SyncVariant(mute, [this, t]() { return t < m_Session.TrackCount() && m_Session.Track(t).Mute ? "danger" : ""; });
+            const uint32_t slot = static_cast<uint32_t>(t);
+            auto solo = ToolButton("S", nullptr, "Solo: hear only the soloed tracks", false, [this, slot, t]()
+            {
+                m_Session.SetSolo(t, !m_Player.Track(slot).Solo.load());
+            });
+            solo->StyleClasses = { "StudioStripToggle" };
+            SyncVariant(solo, [this, slot]() { return m_Player.Track(slot).Solo.load() ? "on" : ""; });
+            toggles->AddChild(mute);
+            toggles->AddChild(solo);
+        }
+        else
+            toggles->AddChild(Text("all tracks", "StudioStripNote"));
+        strip->AddChild(toggles);
+        return strip;
+    }
+
+    void StudioWindow::RebuildMixer()
+    {
+        m_MixerStrips->ClearChildren();
+        for (size_t t = 0; t < m_Session.TrackCount(); ++t)
+            m_MixerStrips->AddChild(BuildStrip(static_cast<int>(t)));
+        m_MixerStrips->AddChild(BuildStrip(-1));
+        m_Context.RequestRedraw();
+    }
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildExport()
+    {
+        auto rows = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        rows->StyleClass = "StudioExportRows";
+        rows->PaddingFromStyle = true;
+        rows->WidthMode = UISizeMode::Fill;
+        rows->HeightMode = UISizeMode::Auto;
+
+        // A row: what, the file, what it is; a button when it works, "planned" when it is not built yet.
+        auto row = [&](const char* what, const char* icon, const char* file, const char* description, std::function<void()> onExport)
+        {
+            auto r = Box(UIOrientation::Horizontal, "StudioExportRow");
+            auto label = Text(what, "StudioExportWhat");
+            label->StyleClasses = { "StudioExportWhatWidth" };
+            r->AddChild(label);
+            auto fileLabel = MakeUI<NoxUI::UIButton>(file, std::function<void()>{});
+            fileLabel->StyleClass = "StudioExportFile";
+            fileLabel->Icon = icon;
+            fileLabel->AutoIcon = false;
+            fileLabel->WidthMode = UISizeMode::Auto;
+            fileLabel->VAlign = UIAlignment::Center;
+            fileLabel->HitTestMode = NoxUI::UIHitTestMode::None;
+            r->AddChild(fileLabel);
+            auto desc = Text(description, "StudioExportDesc");
+            desc->WidthMode = UISizeMode::Fill;
+            desc->Tooltip = description;
+            desc->HitTestMode = NoxUI::UIHitTestMode::Self;
+            r->AddChild(desc);
+            if (onExport)
+            {
+                auto button = ToolButton("Export...", "lucide:download", std::string("Export ") + file, false, std::move(onExport));
+                button->StyleVariant = "inset";
+                NoxUI::UIButton* raw = button.get();
+                NoxUI::AppendSync(*button, [this, raw]() { raw->SetEnabled(m_Session.TrackCount() > 0); });
+                r->AddChild(button);
+            }
+            else
+                r->AddChild(Text("planned", "StudioPlanned"));
+            rows->AddChild(r);
+        };
+        row("Song", "lucide:file-music", "WAV", "the mix as you hear it, 16-bit stereo",
+            [this]() { if (m_Host.ShowExportWav) m_Host.ShowExportWav(); });
+        row("Notes", "lucide:music", "MIDI (.mid)", "notes, tempo, instruments as General MIDI programs",
+            [this]() { if (m_Host.ShowExportMidi) m_Host.ShowExportMidi(); });
+        row("Instrument", "lucide:workflow", ".naudiograph", "the engine's audio graph: an Audio Source plays it live", {});
+        row("Mixer", "lucide:sliders-vertical", ".nmixer", "buses in dB: the engine's Mixer opens it", {});
+        row("Song", "lucide:file-music", ".ogg", "streamed music with loop points", {});
+        row("Song, live", "lucide:file-music", ".nsong", "notes + instruments: the game changes tempo, mutes layers", {});
+        return rows;
     }
 
     Ref<NoxUI::UIElement> StudioWindow::BuildFooter()
     {
-        auto footer = Row("PanelFooter");
+        auto footer = Box(UIOrientation::Horizontal, "PanelFooter");
         m_StatusLabel = Text("", "PanelFooter");
         m_StatusLabel->WidthMode = UISizeMode::Fill;
         footer->AddChild(m_StatusLabel);
@@ -739,26 +806,308 @@ namespace NoxStudio
         return footer;
     }
 
-    void StudioWindow::RebuildTracks()
+    // ---- The panel under the graph ----------------------------------------------------------------------------------------
+
+    void StudioWindow::ShowPanel(PanelTab tab, int track)
     {
-        m_Tracks->ClearChildren();
-        for (size_t i = 0; i < m_Session.TrackCount(); ++i)
-            m_Tracks->AddChild(BuildTrackRow(i));
-        if (m_Session.TrackCount() == 0)
-        {
-            auto empty = Text("No song open. File > Open Demo, or File > Open MIDI... (or drop a .mid file on the window).", "StudioEmpty");
-            empty->HAlign = UIAlignment::Center;
-            m_Tracks->AddChild(empty);
-        }
-        for (MeterState& m : m_TrackMeters)
-            m = {};
+        m_PanelTab = tab;
+        if (track >= 0 && static_cast<size_t>(track) < m_Session.TrackCount())
+            m_PanelTrack = track;
         m_Context.RequestRedraw();
+    }
+
+    void StudioWindow::RebuildPanel()
+    {
+        m_PanelHost->ClearChildren();
+        const bool hasTrack = m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount();
+        if (!hasTrack)
+        {
+            m_PanelHint->Text = "shows the node you clicked";
+            auto empty = Text("Open a song (File > Open Demo), then click a Note Clip or an instrument in the graph.", "StudioEmpty");
+            empty->HAlign = UIAlignment::Center;
+            m_PanelHost->AddChild(empty);
+        }
+        else if (m_PanelTab == PanelTab::PianoRoll)
+        {
+            m_PanelHint->Text = "the clip's notes (read only: editing notes is the next step)";
+            m_PianoRoll->SetTrack(m_PanelTrack);
+            m_PianoRoll->SongRevision = m_SongRevision;
+            m_PanelHost->AddChild(m_PianoRoll);
+        }
+        else
+        {
+            m_PanelHint->Text = "shows the node you clicked";
+            m_PanelHost->AddChild(BuildInstrumentPanel(static_cast<size_t>(m_PanelTrack)));
+        }
+        m_Context.RequestRedraw();
+    }
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildInstrumentPanel(size_t track)
+    {
+        const NoxAudio::MusicTrack& t = m_Session.Track(track);
+        const std::string instrument = t.Drums ? std::string(StudioSession::kDrumKit) : t.Instrument;
+        const InstrumentInfo* info = FindStudioInstrument(instrument);
+
+        auto panel = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        panel->StyleClass = "StudioInstrumentPanel";
+        panel->PaddingFromStyle = true;
+        panel->WidthMode = UISizeMode::Fill;
+        panel->HeightMode = UISizeMode::Fill;
+
+        // Left: what it is, the instrument drop-down, reset.
+        auto about = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        about->StyleClass = "StudioInstrumentAbout";
+        about->StyleClasses = { "StudioInstrumentAboutWidth" };
+        about->PaddingFromStyle = true;
+        about->DrawBackground = true;
+        about->HeightMode = UISizeMode::Fill;
+        about->AddChild(Text(instrument, "StudioInstrumentTitle"));
+        auto how = Text(info ? info->HowItSounds : std::string("an instrument the song names (not built in)"), "StudioInstrumentHow");
+        how->WordWrap = true;
+        how->WidthMode = UISizeMode::Fill;
+        about->AddChild(how);
+        auto nodes = Text(info ? "Nodes: " + info->Nodes : std::string(), "StudioInstrumentNodes");
+        nodes->WordWrap = true;
+        nodes->WidthMode = UISizeMode::Fill;
+        about->AddChild(nodes);
+
+        std::vector<std::string> choices = StudioSession::InstrumentChoices();
+        int selected = 0;
+        bool known = false;
+        for (size_t i = 0; i < choices.size(); ++i)
+            if (choices[i] == instrument)
+            {
+                selected = static_cast<int>(i);
+                known = true;
+            }
+        if (!known && !instrument.empty())
+        {
+            choices.insert(choices.begin(), instrument); // (a name the file gave that is not built in: kept, shown first)
+            selected = 0;
+        }
+        auto pickRow = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 6.0f);
+        pickRow->WidthMode = UISizeMode::Fill;
+        pickRow->StyleClass = "StudioInstrumentPick";
+        pickRow->PaddingFromStyle = true;
+        auto pick = MakeUI<NoxUI::UIDropdown>(&m_Context, choices, selected);
+        pick->WidthMode = UISizeMode::Fill;
+        pick->StyleVariant = "inset";
+        pick->Tooltip = "The track's instrument: the track is rendered again with it";
+        pick->OnSelectionChanged = [this, track, choices](int choice)
+        {
+            if (choice >= 0 && static_cast<size_t>(choice) < choices.size())
+                SetInstrument(track, choices[static_cast<size_t>(choice)]);
+        };
+        pickRow->AddChild(pick);
+        if (info && !info->Dials.empty())
+        {
+            auto reset = ToolButton("Reset", "lucide:rotate-ccw", "Put every dial back to the instrument's own value", true, [this, track]()
+            {
+                m_Session.ResetDials(track);
+                m_Graph->ExternalRevision++;
+                m_Context.Defer([this, track]() { RenderChanged(TrackLabel(track) + ": dials reset"); });
+            });
+            pickRow->AddChild(reset);
+        }
+        about->AddChild(pickRow);
+        panel->AddChild(about);
+
+        // Middle: the dials, big (the same values as the node's).
+        auto dials = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 0.0f);
+        dials->StyleClass = "StudioDials";
+        dials->PaddingFromStyle = true;
+        dials->WidthMode = UISizeMode::Fill;
+        dials->HeightMode = UISizeMode::Fill;
+        dials->HAlign = UIAlignment::Center;
+        if (info && !info->Dials.empty())
+        {
+            dials->AddChild(Filler());
+            for (size_t k = 0; k < info->Dials.size(); ++k)
+            {
+                const InstrumentDial dial = info->Dials[k];
+                const float value = k < m_Session.DialValues(track).size() ? m_Session.DialValues(track)[k] : dial.Default;
+                auto knob = MakeUI<NoxUI::UIRotaryKnob>(dial.Label, value, dial.Min, dial.Max, [this, track, k](float v)
+                {
+                    m_Session.SetDial(track, k, v);
+                    m_Graph->ExternalRevision++;
+                });
+                knob->StyleClass = "StudioBigKnob";
+                knob->Radius = 30.0f;
+                knob->LabelAboveValue = true;
+                knob->Caption = dial.Pin;
+                knob->AccentToken = TrackToken(track);
+                knob->FormatValue = [dial](float v) { return FormatDialValue(dial, v); };
+                knob->ResetOnCtrlClick = true;
+                knob->DefaultValue = dial.Default;
+                knob->VAlign = UIAlignment::Center;
+                knob->Tooltip = dial.Label + " = the " + dial.NodeType + " node's " + dial.Pin + " pin. Drag up / down, Shift for finer steps, Ctrl+click for " +
+                                FormatDialValue(dial, dial.Default) + ".";
+                knob->OnCommitted = [this, track, label = dial.Label](float v)
+                {
+                    m_Context.Defer([this, track, label, v]()
+                    {
+                        char text[64];
+                        std::snprintf(text, sizeof(text), " %.3g", v);
+                        RenderChanged(TrackLabel(track) + ": " + label + text);
+                    });
+                };
+                NoxUI::UIRotaryKnob* raw = knob.get();
+                NoxUI::AppendSync(*knob, [this, raw, track, k]()
+                {
+                    if (track < m_Session.TrackCount() && k < m_Session.DialValues(track).size())
+                        raw->SetValue(m_Session.DialValues(track)[k], false);
+                });
+                dials->AddChild(knob);
+            }
+            // Velocity is wired (each note's, from the Note Clip): shown greyed, as concept D's "Loudness".
+            auto wired = MakeUI<NoxUI::UIRotaryKnob>("Loudness", 0.8f, 0.0f, 1.0f);
+            wired->StyleClass = "StudioBigKnob";
+            wired->Radius = 30.0f;
+            wired->LabelAboveValue = true;
+            wired->Caption = "Velocity";
+            wired->AccentToken = TrackToken(track);
+            wired->FormatValue = [](float) { return std::string("wired"); };
+            wired->SetEnabled(false);
+            wired->VAlign = UIAlignment::Center;
+            wired->Tooltip = "Velocity comes from each note of the Note Clip (the wire decides), so it has no dial";
+            dials->AddChild(wired);
+            dials->AddChild(Filler());
+        }
+        else
+        {
+            std::string text = t.Drums ? "The chip drum kit plays one drum per MIDI key of the clip (36 kick, 38 snare, 42 closed hat, 46 open hat, toms, "
+                                         "cymbals). Its dials (Punch, Snap, Hat, Room) come with the Drum Kit node, a later step."
+                                       : "This instrument has no dials.";
+            auto note = Text(text, "StudioInstrumentHow");
+            note->WordWrap = true;
+            note->WidthMode = UISizeMode::Fill;
+            dials->AddChild(note);
+        }
+        panel->AddChild(dials);
+
+        auto side = Text("Same values as the node, bigger. A pin with a wire (Velocity, from the Note Clip) shows its dial greyed out: the wire decides.",
+                         "StudioPanelNote");
+        side->WordWrap = true;
+        side->StyleClasses = { "StudioPanelNoteWidth" };
+        side->VAlign = UIAlignment::Start;
+        panel->AddChild(side);
+        return panel;
+    }
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildInstrumentList()
+    {
+        auto card = Card("Instruments", "lucide:piano");
+        auto scroll = MakeUI<NoxUI::UIScrollView>();
+        scroll->StyleClass = "StudioInstrumentList";
+        scroll->PaddingFromStyle = true;
+        scroll->WidthMode = UISizeMode::Fill;
+        scroll->HeightMode = UISizeMode::Fill;
+        auto list = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        list->WidthMode = UISizeMode::Fill;
+        list->HeightMode = UISizeMode::Auto;
+
+        auto cell = [](const std::string& text, const char* cls, const char* width)
+        {
+            auto label = Text(text, cls);
+            if (width)
+                label->StyleClasses = { width };
+            else
+                label->WidthMode = UISizeMode::Fill;
+            return label;
+        };
+        auto header = Box(UIOrientation::Horizontal, "StudioListHeader", false);
+        header->AddChild(cell("INSTRUMENT", "TableHeader", "StudioListNameWidth"));
+        header->AddChild(cell("HOW IT MAKES SOUND", "TableHeader", nullptr));
+        header->AddChild(cell("NODES", "TableHeader", "StudioListNodesWidth"));
+        header->AddChild(cell("DIALS", "TableHeader", "StudioListDialsWidth"));
+        list->AddChild(header);
+
+        for (const InstrumentInfo& info : StudioInstrumentList())
+        {
+            const std::string name = info.Name;
+            auto row = MakeUI<ClickRow>([this, name]()
+            {
+                if (m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount())
+                    SetInstrument(static_cast<size_t>(m_PanelTrack), name);
+            });
+            row->StyleClass = "StudioListRow";
+            auto& content = row;
+            content->AddChild(cell(info.Name, "StudioListName", "StudioListNameWidth"));
+            content->AddChild(cell(info.HowItSounds, "StudioListText", nullptr));
+            content->AddChild(cell(info.Nodes, "StudioListText", "StudioListNodesWidth"));
+            std::string dials;
+            for (const InstrumentDial& dial : info.Dials)
+                dials += (dials.empty() ? "" : ", ") + dial.Short;
+            content->AddChild(cell(dials.empty() ? std::string("-") : dials, "StudioListText", "StudioListDialsWidth"));
+            // The selected track's instrument is marked; a click plays the selected track with this one.
+            ClickRow* raw = row.get();
+            NoxUI::AppendSync(*row, [this, raw, name]()
+            {
+                const bool hasTrack = m_PanelTrack >= 0 && static_cast<size_t>(m_PanelTrack) < m_Session.TrackCount();
+                std::string current;
+                if (hasTrack)
+                {
+                    const NoxAudio::MusicTrack& t = m_Session.Track(static_cast<size_t>(m_PanelTrack));
+                    current = t.Drums ? std::string(StudioSession::kDrumKit) : t.Instrument;
+                }
+                const char* variant = name == current ? "on" : "";
+                if (raw->BaseVariant != variant)
+                {
+                    raw->BaseVariant = variant;
+                    raw->StyleVariant = variant;
+                }
+                std::string tip = hasTrack ? "Click: play " + TrackLabel(static_cast<size_t>(m_PanelTrack)) + " with " + name
+                                           : std::string("Open a song and click an instrument node first");
+                if (raw->Tooltip != tip)
+                    raw->Tooltip = std::move(tip);
+            });
+            list->AddChild(row);
+        }
+        auto note = Text("Math instruments: no files, they sound the same everywhere. Click a row to play the track you selected in the graph "
+                         "with it. Recorded instruments (SoundFont) are planned.", "StudioListNote");
+        note->WordWrap = true;
+        note->WidthMode = UISizeMode::Fill;
+        list->AddChild(note);
+        scroll->AddChild(list);
+        card->AddChild(scroll);
+        return card;
+    }
+
+    // ---- Changes ----------------------------------------------------------------------------------------------------------
+
+    void StudioWindow::SetInstrument(size_t track, const std::string& instrument)
+    {
+        m_Context.Defer([this, track, instrument]()
+        {
+            if (track >= m_Session.TrackCount())
+                return;
+            m_Session.SetInstrument(track, instrument);
+            m_Graph->Rebuild(false);
+            RenderChanged(TrackLabel(track) + ": " + instrument);
+        });
+    }
+
+    void StudioWindow::RenderChanged(const std::string& what)
+    {
+        if (!m_Session.StemsOutOfDate())
+            return;
+        const double seconds = m_Session.RenderStems();
+        ++m_SongRevision;
+        m_Graph->ExternalRevision++;
+        char text[48];
+        std::snprintf(text, sizeof(text), " (rendered in %.2f s)", seconds);
+        SetStatus(what + text);
     }
 
     void StudioWindow::SongChanged(const std::string& what, double renderSeconds)
     {
         ++m_SongRevision;
-        RebuildTracks();
+        m_Graph->Rebuild(true);
+        for (MeterState& m : m_TrackMeters)
+            m = {};
+        RebuildMixer();
+        m_PanelTrack = m_Session.TrackCount() > 0 ? 0 : -1;
+        m_PanelTab = PanelTab::Instrument;
         char text[256];
         std::snprintf(text, sizeof(text), "%s: %zu tracks, %s, rendered in %.2f s", what.c_str(), m_Session.TrackCount(),
                       TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames())).c_str(), renderSeconds);
@@ -839,6 +1188,12 @@ namespace NoxStudio
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::Home))
         {
             GoToStart();
+            return true;
+        }
+        if (plain && uiKey == static_cast<int>(NoxUI::UIKey::F))
+        {
+            m_Graph->FitAll();
+            m_Context.RequestRedraw();
             return true;
         }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::O) && m_Host.ShowOpenMidi)

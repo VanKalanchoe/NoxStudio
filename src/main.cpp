@@ -317,7 +317,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return SDL_APP_FAILURE;
     }
-    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_MAXIMIZED; // (the graph, its panel and the mixer need the room)
 #ifdef __APPLE__
     if (app->api == NRI_GRAPHICS_API_METAL)
         flags |= SDL_WINDOW_METAL;

@@ -1,0 +1,113 @@
+#pragma once
+
+#include <NoxUI/NoxUI.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "Studio/StudioPlayer.h"
+#include "Studio/StudioSession.h"
+
+namespace NoxStudio
+{
+    // The song as a graph (concept D): On Play starts a Note Clip per track (the track's notes), each clip plays its track's
+    // instrument (a node with the instrument's dials, a light that glows while it plays and an arrow that folds it), the instruments
+    // go into the Mixer node (a dB slider, Mute and Solo per input) and the Mixer into the Output. The nodes and wires are built from
+    // the open song: every value on them is the session's (dials) or the player's (gain, mute, solo), heard as it is changed.
+    //
+    // Drag a node's header or body to move it, the empty canvas to pan; the wheel zooms around the pointer. Click a node to select it
+    // (the panel under the graph then shows it). Dials: drag up / down, Shift for finer steps, Ctrl+click for the instrument's value.
+    // Sliders: drag, Shift for finer steps, Ctrl+click for 0 dB.
+    class StudioGraphView final : public NoxUI::UIElement
+    {
+    public:
+        NOXUI_STATE_HASH(StudioGraphView)
+
+        enum class NodeKind : uint8_t { OnPlay, Clip, Instrument, Mixer, Output };
+
+        StudioGraphView(StudioSession& session, StudioPlayer& player);
+
+        // Called when the song (or a track's instrument) changed: the nodes are laid out again (and fitted when `fit`).
+        void Rebuild(bool fit);
+        // The whole graph in view (Fit, F), however small that makes it.
+        void FitAll();
+        // Fitted, but never smaller than minZoom: when it does not fit then, its top-left part is in view (a new song opens so, at
+        // a zoom where the nodes' text can be read).
+        void FitView(float minZoom);
+        static constexpr float kFitAllMinZoom = 0.25f;
+        static constexpr float kReadableZoom = 0.85f;
+
+        // The selected node (the instrument node of track 0 after a song opens). Track is -1 for the shared nodes.
+        NodeKind SelectedKind() const { return m_SelectedKind; }
+        int SelectedTrack() const { return m_SelectedTrack; }
+        void Select(NodeKind kind, int track);
+
+        std::function<void(NodeKind kind, int track)> OnSelected;
+        // A dial moved (the stem is out of date) / was let go (render it now).
+        std::function<void(size_t track)> OnDialChanged;
+        std::function<void(size_t track)> OnDialCommitted;
+        // The track's level now (linear peak, 0 = silent): the instrument node's light.
+        std::function<float(size_t track)> TrackLevel;
+        // Bumped by the window when values change outside the graph (the panel's dials, the mixer card's faders).
+        uint64_t ExternalRevision = 0;
+
+        bool OnPointerDown(const NoxUI::UIPointerEvent& e) override;
+        bool OnPointerMove(const NoxUI::UIPointerEvent& e) override;
+        bool OnPointerUp(const NoxUI::UIPointerEvent& e) override;
+        bool OnMouseWheel(const NoxUI::UIPointerEvent& e) override;
+
+    protected:
+        NoxUI::UIVec2 ComputeDesiredSize() override { return { MinSize.x, MinSize.y }; }
+        void OnPoll() override;
+        void OnPaint(NoxUI::UIDrawList& drawList, const NoxUI::UITheme& theme) override;
+
+    private:
+        struct Node
+        {
+            NodeKind Kind = NodeKind::OnPlay;
+            int Track = -1;
+            NoxUI::UIVec2 Position{ 0.0f, 0.0f }; // graph space (pixels at zoom 1), top-left
+            bool Collapsed = false;
+        };
+        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse };
+        struct Hit
+        {
+            NoxUI::UIRect Rect;
+            HitKind Kind = HitKind::Node;
+            int NodeIndex = -1;
+            int Index = -1; // the dial, or the mixer input (= track)
+        };
+        enum class Drag : uint8_t { None, Pan, MoveNode, Dial, Slider };
+
+        float NodeWidth(const Node& node) const;
+        float NodeHeight(const Node& node) const;
+        NoxUI::UIVec2 ToScreen(const NoxUI::UIVec2& graph) const;
+        NoxUI::UIVec2 ToGraph(const NoxUI::UIVec2& screen) const;
+        int FindNode(NodeKind kind, int track) const;
+        // A pin's screen position: `input` pins on the left edge, outputs on the right, at their row.
+        NoxUI::UIVec2 PinPosition(int nodeIndex, bool input, int row) const;
+        void SetSliderFromX(size_t track, float x, bool fine, float dx);
+
+        StudioSession& m_Session;
+        StudioPlayer& m_Player;
+        std::vector<Node> m_Nodes;
+        std::vector<Hit> m_Hits; // (rebuilt every paint, in screen space)
+        NoxUI::UIVec2 m_Pan{ 24.0f, 24.0f };
+        float m_Zoom = 1.0f;
+        bool m_FitPending = true;
+        float m_FitMinZoom = kReadableZoom;
+        NodeKind m_SelectedKind = NodeKind::Instrument;
+        int m_SelectedTrack = -1;
+
+        Drag m_Drag = Drag::None;
+        int m_DragNode = -1;
+        int m_DragIndex = -1;
+        NoxUI::UIVec2 m_LastPointer{ 0.0f, 0.0f };
+
+        // What the paint shows that changes outside events (for the state hash): lights, mix, the session's values.
+        std::vector<uint8_t> m_Lights;
+        uint64_t m_ValuesHash = 0;
+    };
+}
