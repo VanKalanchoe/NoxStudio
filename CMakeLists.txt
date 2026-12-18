@@ -94,6 +94,8 @@ if(NOXSTUDIO_BUILD_APP)
         set(_noxrhi_dir "${CMAKE_CURRENT_SOURCE_DIR}/vendors/NoxUI/vendors/NoxRHI")
     endif()
     if(WIN32)
+        # NoxUI finds SDL3 in its own folder, and an imported target is only visible in the folder that found it: find it here too.
+        find_package(SDL3 CONFIG REQUIRED)
         add_custom_command(TARGET NoxStudio POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:NoxStudio>)
         if(TARGET NoxRHI AND NOT NRI_STATIC_LIBRARY)
