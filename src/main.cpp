@@ -416,7 +416,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     case SDL_EVENT_KEY_DOWN:
         if (app.studio && !usedByUI && !event->key.repeat && !UIIsTyping(app.uiContext))
         {
-            const NoxUI::UIKey key = NoxUI::Detail::TranslateSDLScancode(event->key.scancode);
+            // By the letter the key types, not its place: Ctrl+Z is the key labelled Z on QWERTZ and AZERTY keyboards too.
+            const NoxUI::UIKey key = NoxUI::Detail::TranslateSDLKey(event->key.key, event->key.scancode);
             if (app.studio->HandleKey(static_cast<int>(key), NoxUI::Detail::TranslateSDLMods(event->key.mod)))
                 app.uiContext.RequestRedraw();
         }
