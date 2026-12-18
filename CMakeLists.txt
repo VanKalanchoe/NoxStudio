@@ -41,7 +41,6 @@ add_subdirectory(vendors/NoxUI)
 
 # ---- NoxAudio (songs, instruments, MIDI, WAV); its miniaudio and Steam Audio in vendors/NoxAudio/vendors ----
 set(NOXAUDIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(NOXAUDIO_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 add_subdirectory(vendors/NoxAudio)
 
 # Steam Audio's phonon next to a program (NoxAudio links it). Its paths are worked out here from the cache variable
