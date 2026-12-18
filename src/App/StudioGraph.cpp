@@ -41,17 +41,15 @@ namespace NoxStudio
         std::string DbText(float db)
         {
             char text[24];
-            if (db <= -59.95f)
+            if (db <= kFaderMinDb + 0.05f)
                 std::snprintf(text, sizeof(text), "-inf dB");
             else
                 std::snprintf(text, sizeof(text), "%.1f dB", db);
             return text;
         }
 
-        float GainToDb(float gain) { return gain <= 1e-6f ? -60.0f : std::max(-60.0f, 20.0f * std::log10(gain)); }
-
-        constexpr float kMinDb = -60.0f;
-        constexpr float kMaxDb = 12.0f;
+        constexpr float kMinDb = kFaderMinDb; // the Mixer node's Volume: -inf (-80) .. +12 dB, as NoxAudio's Mixer node
+        constexpr float kMaxDb = kFaderMaxDb;
 
         // The pins of each node kind, by row (concept D's names; the instrument's are NoxAudio's instrument parameters, Music.h).
         enum class PinType : uint8_t { Trigger, Float, Audio };

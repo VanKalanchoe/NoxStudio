@@ -9,7 +9,7 @@
 
 namespace NoxStudio
 {
-    // A mixer strip's fader: a vertical slot with a cap, -60 .. +12 dB (0 dB marked). Drag the cap or the slot up / down (Shift: ten
+    // A mixer strip's fader: a vertical slot with a cap, -inf (-80) .. +12 dB (0 dB marked). Drag the cap or the slot up / down (Shift: ten
     // times finer), Ctrl+click for 0 dB. The value comes from Get each frame and goes out through Set.
     class StudioFader final : public NoxUI::UIElement
     {
@@ -17,8 +17,8 @@ namespace NoxStudio
         NOXUI_STATE_HASH(StudioFader)
         StudioFader(std::function<float()> get, std::function<void(float)> set);
 
-        static constexpr float kMinDb = -60.0f;
-        static constexpr float kMaxDb = 12.0f;
+        static constexpr float kMinDb = kFaderMinDb;
+        static constexpr float kMaxDb = kFaderMaxDb;
         std::function<void()> OnCommitted; // (a drag let go, a Ctrl+click: one undo step)
 
         bool OnPointerDown(const NoxUI::UIPointerEvent& e) override;

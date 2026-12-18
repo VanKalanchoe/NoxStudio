@@ -822,7 +822,7 @@ namespace NoxStudio
         value->StyleVariant = "inset";
         value->StyleClasses = { "StudioStripValue" };
         value->WidthMode = UISizeMode::Fill;
-        value->Tooltip = "Gain in dB: click to type a value, or drag";
+        value->Tooltip = "Gain in dB (-80 at the bottom is silent): click to type a value, or drag";
         value->OnChanged = set;
         value->OnCommitted = [this, gainStep](float) { Commit(gainStep); };
         {

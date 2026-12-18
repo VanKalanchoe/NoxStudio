@@ -313,6 +313,17 @@ namespace
         CHECK(session.Undo());
         CHECK(session.Track(0).Notes.size() == notes.size());
 
+        // The fader's bottom is silence, as NoxAudio's Mixer node: -80 dB (AudioDSP::kSilenceDb) and below play nothing.
+        {
+            const float before = session.Track(1).GainDb;
+            session.SetGainDb(1, -200.0f);
+            CHECK(session.Track(1).GainDb == kFaderMinDb && kFaderMinDb == -80.0f);
+            CHECK(player.Track(1).Gain.load() == 0.0f);
+            session.SetGainDb(1, -6.0206f);
+            CHECK(std::fabs(player.Track(1).Gain.load() - 0.5f) < 1e-5f);
+            session.SetGainDb(1, before);
+        }
+
         // Gain, mute, instrument, dials, tempo and the master are steps too; solo is not.
         const float bassGain = session.Track(1).GainDb;
         session.SetGainDb(1, -12.0f);

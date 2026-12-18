@@ -11,7 +11,7 @@ namespace NoxStudio
 {
     namespace
     {
-        float DbToGain(float db) { return std::pow(10.0f, db / 20.0f); }
+        float DbToGain(float db) { return NoxAudio::AudioDSP::DbToGain(db); } // at or below kFaderMinDb silent
 
         bool SameNotes(const std::vector<NoxAudio::MusicNote>& a, const std::vector<NoxAudio::MusicNote>& b)
         {
@@ -286,7 +286,7 @@ namespace NoxStudio
     {
         if (track >= m_Song.Tracks.size())
             return;
-        m_Song.Tracks[track].GainDb = std::clamp(gainDb, -60.0f, 12.0f);
+        m_Song.Tracks[track].GainDb = std::clamp(gainDb, kFaderMinDb, kFaderMaxDb);
         ApplyMix(track);
     }
 
@@ -385,7 +385,7 @@ namespace NoxStudio
 
     void StudioSession::SetMasterDb(float db)
     {
-        m_MasterDb = std::clamp(db, -60.0f, 12.0f);
+        m_MasterDb = std::clamp(db, kFaderMinDb, kFaderMaxDb);
         m_Player.MasterGain().store(DbToGain(m_MasterDb));
     }
 

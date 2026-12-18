@@ -26,7 +26,7 @@ namespace NoxStudio
         StyleClass = "StudioFader";
         HitTestMode = NoxUI::UIHitTestMode::Self;
         HeightMode = NoxUI::UISizeMode::Fill;
-        Tooltip = "Gain (dB): drag up / down, Shift for finer steps, Ctrl+click for 0 dB";
+        Tooltip = "Gain (dB; the bottom, -80 dB, is silent): drag up / down, Shift for finer steps, Ctrl+click for 0 dB";
     }
 
     float StudioFader::Travel() const { return std::max(1.0f, GetBounds().Height() - 20.0f); }

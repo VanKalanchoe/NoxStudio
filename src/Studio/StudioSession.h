@@ -1,5 +1,6 @@
 #pragma once
 
+#include <NoxAudio/AudioDSP.h>
 #include <NoxAudio/Music.h>
 
 #include <filesystem>
@@ -12,6 +13,11 @@
 
 namespace NoxStudio
 {
+    // A track's and the master's fader range in dB: the bottom is silence (-inf), as NoxAudio's Mixer node's Volume and the
+    // engine's mixer buses (AudioDSP::kSilenceDb, -80 dB).
+    inline constexpr float kFaderMinDb = NoxAudio::AudioDSP::kSilenceDb;
+    inline constexpr float kFaderMaxDb = 12.0f;
+
     // The open song and how it is mixed: the song (NoxAudio::MusicSong, notes and instruments), one rendered stem per track, and the
     // player that plays them. Gain / Pan / Mute / Solo live on the song's tracks (saved with it) and are copied to the player at once;
     // a new instrument or tempo renders the stems again.

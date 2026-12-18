@@ -6,19 +6,20 @@ plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
 
 - **Menu**: File (New Song Ctrl+N; Open MIDI... Ctrl+O, or drop a `.mid` file on the window; Open Demo: Korobeiniki, Ode to Joy, Nox Chip Groove,
   Nox Boot; Export WAV... Ctrl+E; Export MIDI...; Quit), Edit (Undo / Redo with the step's name, Ctrl+Z / Ctrl+Y or
-  Ctrl+Shift+Z; Select All Notes Ctrl+A; Delete Notes Delete), Song (Add Track > an instrument; Delete Track), Playback (Play / Pause Space, Stop, Go to Start Home, Loop), View (Fit
+  Ctrl+Shift+Z; Select All Notes Ctrl+A; Delete Notes Delete; shortcuts go by the letter printed on the key, so Ctrl+Z is the
+  key labelled Z on QWERTZ and AZERTY keyboards too), Song (Add Track > an instrument; Delete Track), Playback (Play / Pause Space, Stop, Go to Start Home, Loop), View (Fit
   Graph F, Piano Roll, Instrument Dials).
 - **The song's graph** (top): its tab (the song's name), a tool strip (Go to Start, Play / Pause, Stop, Loop, time, bar, Tempo,
   Fit) and the nodes: **On Play** -> a **Note Clip** per track (its notes drawn small) -> the track's **instrument** node (Flute,
   Square Lead, ... with up to four dials and a light that glows while it sounds) -> the **Mixer** node (a dB slider, M and S per
-  track) -> **Output**. Wheel: zoom; drag the empty canvas (or with the right / middle button): pan; drag a node: move it;
+  track, as the Volume, Mute and Solo of NoxAudio's Mixer node; the slider's bottom, -80 dB, shows -inf dB and is silent) -> **Output**. Wheel: zoom; drag the empty canvas (or with the right / middle button): pan; drag a node: move it;
   dials: drag up / down, Shift finer, Ctrl+click back to the instrument's value; the arrow in a header folds the node.
 - **The panel of the node you clicked** (under the graph): a Note Clip shows its **Piano Roll** to edit its notes (below); an instrument shows its **dials, big** (the same values), an Instrument drop-down
   and a reset button. A dial change renders that track again when you let go.
 - **Instruments** (bottom left): the built-in instruments, how each makes sound, its nodes and dials; click a row to play the
   track you selected with it.
-- **Mixer / Export for Nox Engine** (bottom right, two tabs): a strip per track and the master (meter, dB fader: drag, Shift
-  finer, Ctrl+click 0 dB; the dB field: click to type; pan -1 .. 1; M mute, S solo), and the exports: WAV and MIDI work, the
+- **Mixer / Export for Nox Engine** (bottom right, two tabs): a strip per track and the master (meter, dB fader -80 .. +12 dB, the
+  bottom silent: drag, Shift finer, Ctrl+click 0 dB; the dB field: click to type; pan -1 .. 1; M mute, S solo), and the exports: WAV and MIDI work, the
   engine's `.naudiograph`, `.nmixer`, `.ogg` and `.nsong` are planned.
 - The borders between the graph, its panel and the bottom row can be dragged.
 - **Undo / Redo** (as Unreal's transactions: one step per finished change -- a drag let go, a click, a typed value): notes,
@@ -42,8 +43,8 @@ Live's and LMMS's piano rolls:
 
 An edit reaches the song when the mouse is let go; the track renders again (a few hundredths of a second for a demo track).
 
-Not built yet (the plan's next steps): a Step Sequencer and a Drum Kit node with dials, dB faders inside NoxAudio's Mixer node,
-presets and the flute drawing, saving a NoxStudio song file, the engine exports.
+Not built yet (the plan's next steps): a Step Sequencer and a Drum Kit node with dials (NoxAudio's Mixer node got
+its Volume (dB), Mute and Solo per input in NoxAudio `2004bc7`), presets and the flute drawing, saving a NoxStudio song file, the engine exports.
 
 ## How it plays
 
