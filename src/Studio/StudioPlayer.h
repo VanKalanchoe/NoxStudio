@@ -1,0 +1,122 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace NoxStudio
+{
+    // One track rendered on its own: interleaved stereo float samples from the song's start (frame 0 = beat 0), at the player's
+    // sample rate, with the track's notes at unity gain and centre pan (its Gain and Pan are applied while mixing).
+    struct Stem
+    {
+        std::vector<float> Interleaved;
+        uint64_t Frames() const { return Interleaved.size() / 2; }
+    };
+
+    // How one track is mixed right now: written by the UI thread, read by the audio thread (each value on its own).
+    struct TrackMix
+    {
+        std::atomic<float> Gain{ 1.0f }; // linear
+        std::atomic<float> Pan{ 0.0f };  // -1 left .. 1 right
+        std::atomic<bool> Mute{ false };
+        std::atomic<bool> Solo{ false };
+    };
+
+    // Levels measured by the audio thread since the UI last read them (linear amplitudes, 1 = 0 dBFS).
+    struct MeterReading
+    {
+        float PeakLeft = 0.0f, PeakRight = 0.0f;
+        float RmsLeft = 0.0f, RmsRight = 0.0f;
+    };
+
+    // Plays the song's stems through the sound card: a miniaudio playback device whose callback mixes every stem with its track's
+    // Gain / Pan / Mute / Solo (equal-power pan, as NoxAudio::RenderSong) and measures each track and the master. Changing a knob
+    // is heard within one device period; changing notes or an instrument re-renders that stem and swaps it in (SetStems).
+    //
+    // Threads: everything but the callback runs on the UI thread. The stem set is swapped with an atomic shared_ptr; a replaced set is
+    // kept until a later swap, so it is never freed on the audio thread.
+    class StudioPlayer
+    {
+    public:
+        static constexpr uint32_t kMaxTracks = 64;
+
+        StudioPlayer();
+        ~StudioPlayer();
+        StudioPlayer(const StudioPlayer&) = delete;
+        StudioPlayer& operator=(const StudioPlayer&) = delete;
+
+        // Opens the default playback device (stereo float at `sampleRate`; miniaudio converts to what the card runs at). False with
+        // the reason when there is no device: the player then still mixes offline (Mix) and exports.
+        bool OpenDevice(uint32_t sampleRate, std::string& outError);
+        void CloseDevice();
+        bool IsDeviceOpen() const { return m_Device != nullptr; }
+        std::string DeviceName() const { return m_DeviceName; }
+        uint32_t SampleRate() const { return m_SampleRate; }
+
+        // The stems of the song now playing (index = track), the song's length and the loop's end in frames (the loop runs from 0 to
+        // LoopEnd; it is the song rounded up to a whole bar, so it loops in time).
+        void SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames);
+        uint64_t LengthFrames() const { return m_LengthFrames.load(); }
+
+        TrackMix& Track(uint32_t index) { return m_Tracks[index % kMaxTracks]; }
+        const TrackMix& Track(uint32_t index) const { return m_Tracks[index % kMaxTracks]; }
+        std::atomic<float>& MasterGain() { return m_MasterGain; }
+
+        void Play();
+        void Pause();
+        void Stop(); // pauses and goes back to the start
+        bool IsPlaying() const { return m_Playing.load(); }
+        void Seek(uint64_t frame);
+        uint64_t Position() const { return m_Position.load(); }
+        void SetLoop(bool loop) { m_Loop.store(loop); }
+        bool IsLooping() const { return m_Loop.load(); }
+
+        // The highest peak and the RMS per channel since the last call (then cleared).
+        MeterReading TakeTrackMeter(uint32_t index);
+        MeterReading TakeMasterMeter();
+
+        // Mixes `frames` frames from `position` into `out` (interleaved stereo, overwritten) with the current track settings: what the
+        // device plays, also used for Export WAV so the file is exactly what you heard. Measures when `measure` is true.
+        void Mix(float* out, uint64_t position, uint32_t frames, bool measure);
+
+        // What the device's callback does each period: `frames` frames of the song at the playhead (silence when stopped), the
+        // playhead advanced, wrapped at the loop's end or stopped at the song's end. (Public for the tests.)
+        void Pull(float* out, uint32_t frames);
+
+    private:
+        struct StemSet
+        {
+            std::vector<std::shared_ptr<const Stem>> Stems;
+        };
+        struct Meter
+        {
+            std::atomic<float> PeakLeft{ 0.0f }, PeakRight{ 0.0f };
+            std::atomic<double> SumLeft{ 0.0 }, SumRight{ 0.0 };
+            std::atomic<uint64_t> Count{ 0 };
+            void Add(float peakLeft, float peakRight, double sumLeft, double sumRight, uint32_t frames);
+            MeterReading Take();
+        };
+
+        static void DataCallback(void* device, void* output, const void* input, uint32_t frames);
+
+        void* m_Device = nullptr; // (ma_device*, kept out of the header)
+        std::string m_DeviceName;
+        uint32_t m_SampleRate = 48000;
+
+        std::atomic<std::shared_ptr<const StemSet>> m_Stems;
+        std::vector<std::shared_ptr<const StemSet>> m_Retired; // (UI thread only)
+        std::atomic<uint64_t> m_LengthFrames{ 0 };
+        std::atomic<uint64_t> m_LoopEnd{ 0 };
+        std::atomic<uint64_t> m_Position{ 0 };
+        std::atomic<bool> m_Playing{ false };
+        std::atomic<bool> m_Loop{ false };
+        std::atomic<float> m_MasterGain{ 1.0f };
+        std::array<TrackMix, kMaxTracks> m_Tracks;
+        std::array<Meter, kMaxTracks> m_TrackMeters;
+        Meter m_MasterMeter;
+    };
+}

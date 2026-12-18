@@ -1,0 +1,260 @@
+#include "StudioPlayer.h"
+
+#include <algorithm>
+#include <cmath>
+
+// The same configuration NoxAudio compiles miniaudio's implementation with (its MiniaudioImpl.c): only declarations are used here.
+#define MA_NO_ENCODING
+#define MA_NO_GENERATION
+#define MA_NO_ENGINE
+#define MA_NO_NODE_GRAPH
+#define MA_NO_RESOURCE_MANAGER
+#if defined(__APPLE__)
+#define MA_NO_RUNTIME_LINKING
+#endif
+#include <miniaudio.h>
+
+namespace NoxStudio
+{
+    namespace
+    {
+        constexpr double kPi = 3.14159265358979323846;
+        constexpr uint32_t kChunkFrames = 512; // (mixed on the stack in pieces of this many frames)
+
+        void StoreMax(std::atomic<float>& target, float value)
+        {
+            float current = target.load(std::memory_order_relaxed);
+            while (value > current && !target.compare_exchange_weak(current, value, std::memory_order_relaxed))
+            {
+            }
+        }
+
+        // Equal-power pan of a stereo signal, scaled so the centre is unity (NoxAudio::RenderSong's law).
+        void PanGains(float pan, float& left, float& right)
+        {
+            const double angle = (std::clamp(pan, -1.0f, 1.0f) + 1.0) * kPi / 4.0;
+            left = static_cast<float>(std::cos(angle) * std::sqrt(2.0));
+            right = static_cast<float>(std::sin(angle) * std::sqrt(2.0));
+        }
+    }
+
+    void StudioPlayer::Meter::Add(float peakLeft, float peakRight, double sumLeft, double sumRight, uint32_t frames)
+    {
+        StoreMax(PeakLeft, peakLeft);
+        StoreMax(PeakRight, peakRight);
+        SumLeft.fetch_add(sumLeft, std::memory_order_relaxed);
+        SumRight.fetch_add(sumRight, std::memory_order_relaxed);
+        Count.fetch_add(frames, std::memory_order_relaxed);
+    }
+
+    MeterReading StudioPlayer::Meter::Take()
+    {
+        MeterReading reading;
+        reading.PeakLeft = PeakLeft.exchange(0.0f, std::memory_order_relaxed);
+        reading.PeakRight = PeakRight.exchange(0.0f, std::memory_order_relaxed);
+        const double sumLeft = SumLeft.exchange(0.0, std::memory_order_relaxed);
+        const double sumRight = SumRight.exchange(0.0, std::memory_order_relaxed);
+        const uint64_t count = Count.exchange(0, std::memory_order_relaxed);
+        if (count > 0)
+        {
+            reading.RmsLeft = static_cast<float>(std::sqrt(sumLeft / static_cast<double>(count)));
+            reading.RmsRight = static_cast<float>(std::sqrt(sumRight / static_cast<double>(count)));
+        }
+        return reading;
+    }
+
+    StudioPlayer::StudioPlayer()
+    {
+        m_Stems.store(std::make_shared<const StemSet>());
+    }
+
+    StudioPlayer::~StudioPlayer()
+    {
+        CloseDevice();
+    }
+
+    bool StudioPlayer::OpenDevice(uint32_t sampleRate, std::string& outError)
+    {
+        CloseDevice();
+        m_SampleRate = sampleRate;
+        ma_device_config config = ma_device_config_init(ma_device_type_playback);
+        config.playback.format = ma_format_f32;
+        config.playback.channels = 2;
+        config.sampleRate = sampleRate;
+        config.dataCallback = [](ma_device* device, void* output, const void* input, ma_uint32 frames)
+        {
+            DataCallback(device, output, input, frames);
+        };
+        config.pUserData = this;
+        auto* device = new ma_device();
+        const ma_result result = ma_device_init(nullptr, &config, device);
+        if (result != MA_SUCCESS)
+        {
+            delete device;
+            outError = std::string("No sound output: ") + ma_result_description(result);
+            return false;
+        }
+        char name[256]{};
+        if (ma_device_get_name(device, ma_device_type_playback, name, sizeof(name), nullptr) == MA_SUCCESS)
+            m_DeviceName = name;
+        if (ma_device_start(device) != MA_SUCCESS)
+        {
+            ma_device_uninit(device);
+            delete device;
+            outError = "The sound output could not be started.";
+            return false;
+        }
+        m_Device = device;
+        return true;
+    }
+
+    void StudioPlayer::CloseDevice()
+    {
+        if (!m_Device)
+            return;
+        auto* device = static_cast<ma_device*>(m_Device);
+        ma_device_uninit(device); // (stops it and waits for the callback to return)
+        delete device;
+        m_Device = nullptr;
+        m_DeviceName.clear();
+    }
+
+    void StudioPlayer::SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames)
+    {
+        auto set = std::make_shared<StemSet>();
+        set->Stems = std::move(stems);
+        // The set before the last one cannot be in use any more: the callback loads the pointer once per period.
+        if (m_Retired.size() > 1)
+            m_Retired.erase(m_Retired.begin(), m_Retired.end() - 1);
+        m_Retired.push_back(m_Stems.exchange(std::move(set)));
+        m_LengthFrames.store(lengthFrames);
+        m_LoopEnd.store(std::max<uint64_t>(1, loopEndFrames));
+        if (m_Position.load() > lengthFrames)
+            m_Position.store(0);
+    }
+
+    void StudioPlayer::Play()
+    {
+        if (m_Position.load() >= m_LengthFrames.load())
+            m_Position.store(0);
+        m_Playing.store(true);
+    }
+
+    void StudioPlayer::Pause() { m_Playing.store(false); }
+
+    void StudioPlayer::Stop()
+    {
+        m_Playing.store(false);
+        m_Position.store(0);
+    }
+
+    void StudioPlayer::Seek(uint64_t frame) { m_Position.store(std::min(frame, m_LengthFrames.load())); }
+
+    MeterReading StudioPlayer::TakeTrackMeter(uint32_t index) { return m_TrackMeters[index % kMaxTracks].Take(); }
+    MeterReading StudioPlayer::TakeMasterMeter() { return m_MasterMeter.Take(); }
+
+    void StudioPlayer::Mix(float* out, uint64_t position, uint32_t frames, bool measure)
+    {
+        std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
+        const std::shared_ptr<const StemSet> set = m_Stems.load();
+        bool anySolo = false;
+        for (size_t t = 0; t < set->Stems.size() && t < kMaxTracks; ++t)
+            anySolo = anySolo || m_Tracks[t].Solo.load(std::memory_order_relaxed);
+
+        for (size_t t = 0; t < set->Stems.size() && t < kMaxTracks; ++t)
+        {
+            const Stem* stem = set->Stems[t].get();
+            const TrackMix& mix = m_Tracks[t];
+            const bool audible = !mix.Mute.load(std::memory_order_relaxed) && (!anySolo || mix.Solo.load(std::memory_order_relaxed));
+            if (!stem || !audible)
+                continue;
+            float panLeft = 1.0f, panRight = 1.0f;
+            PanGains(mix.Pan.load(std::memory_order_relaxed), panLeft, panRight);
+            const float gain = mix.Gain.load(std::memory_order_relaxed);
+            const float left = gain * panLeft, right = gain * panRight;
+            float peakLeft = 0.0f, peakRight = 0.0f;
+            double sumLeft = 0.0, sumRight = 0.0;
+            const uint64_t stemFrames = stem->Frames();
+            for (uint32_t i = 0; i < frames; ++i)
+            {
+                const uint64_t frame = position + i;
+                if (frame >= stemFrames)
+                    break;
+                const float l = stem->Interleaved[frame * 2] * left;
+                const float r = stem->Interleaved[frame * 2 + 1] * right;
+                out[i * 2] += l;
+                out[i * 2 + 1] += r;
+                if (measure)
+                {
+                    peakLeft = std::max(peakLeft, std::fabs(l));
+                    peakRight = std::max(peakRight, std::fabs(r));
+                    sumLeft += static_cast<double>(l) * l;
+                    sumRight += static_cast<double>(r) * r;
+                }
+            }
+            if (measure)
+                m_TrackMeters[t].Add(peakLeft, peakRight, sumLeft, sumRight, frames);
+        }
+
+        const float master = m_MasterGain.load(std::memory_order_relaxed);
+        float peakLeft = 0.0f, peakRight = 0.0f;
+        double sumLeft = 0.0, sumRight = 0.0;
+        for (uint32_t i = 0; i < frames; ++i)
+        {
+            float& l = out[i * 2];
+            float& r = out[i * 2 + 1];
+            l *= master;
+            r *= master;
+            if (measure)
+            {
+                peakLeft = std::max(peakLeft, std::fabs(l));
+                peakRight = std::max(peakRight, std::fabs(r));
+                sumLeft += static_cast<double>(l) * l;
+                sumRight += static_cast<double>(r) * r;
+            }
+        }
+        if (measure)
+            m_MasterMeter.Add(peakLeft, peakRight, sumLeft, sumRight, frames);
+    }
+
+    void StudioPlayer::DataCallback(void* device, void* output, const void*, uint32_t frames)
+    {
+        auto* self = static_cast<StudioPlayer*>(static_cast<ma_device*>(device)->pUserData);
+        self->Pull(static_cast<float*>(output), frames);
+    }
+
+    void StudioPlayer::Pull(float* out, uint32_t frames)
+    {
+        // (miniaudio hands a zeroed buffer to f32 playback only with noPreSilencedOutputBuffer off; be explicit)
+        if (!m_Playing.load(std::memory_order_relaxed))
+        {
+            std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
+            return;
+        }
+        uint32_t done = 0;
+        while (done < frames)
+        {
+            const uint64_t loaded = m_Position.load(std::memory_order_relaxed);
+            const uint64_t length = m_LengthFrames.load(std::memory_order_relaxed);
+            const bool loop = m_Loop.load(std::memory_order_relaxed);
+            const uint64_t end = loop ? m_LoopEnd.load(std::memory_order_relaxed) : length;
+            uint64_t position = loaded;
+            if (position >= end)
+            {
+                if (!loop)
+                {
+                    std::fill(out + static_cast<size_t>(done) * 2, out + static_cast<size_t>(frames) * 2, 0.0f);
+                    m_Playing.store(false);
+                    return;
+                }
+                position = 0;
+            }
+            const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>({ frames - done, kChunkFrames, end - position }));
+            Mix(out + static_cast<size_t>(done) * 2, position, chunk, true);
+            done += chunk;
+            // Advance unless the UI thread moved the playhead meanwhile (a Seek wins).
+            uint64_t expected = loaded;
+            m_Position.compare_exchange_strong(expected, position + chunk, std::memory_order_relaxed);
+        }
+    }
+}

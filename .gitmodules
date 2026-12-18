@@ -1,0 +1,6 @@
+[submodule "vendors/NoxUI"]
+	path = vendors/NoxUI
+	url = https://github.com/VanKalanchoe/NoxUI.git
+[submodule "vendors/NoxAudio"]
+	path = vendors/NoxAudio
+	url = https://github.com/VanKalanchoe/NoxAudio.git

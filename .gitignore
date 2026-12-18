@@ -1,0 +1,6 @@
+build/
+out/
+.vs/
+.idea/
+*.user
+shader_cache_noxstudio/
