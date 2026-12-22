@@ -1,5 +1,7 @@
 #include "StudioPlayer.h"
 
+#include <NoxAudio/Music.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -37,15 +39,9 @@ namespace NoxStudio
             right = static_cast<float>(std::sin(angle) * std::sqrt(2.0));
         }
 
-        // Smooth soft-knee limiter: 100% linear below 0.85 so quiet/normal mixes are bit-exact, gently saturates peaks
-        // above 0.85 so heavy bass and big chords never hard-clip or crackle.
-        float SoftLimit(float x)
+        float Finish(float sample, bool softLimit)
         {
-            const float a = std::fabs(x);
-            if (a <= 0.85f)
-                return x;
-            const float limited = 0.85f + 0.135f * std::tanh((a - 0.85f) / 0.135f);
-            return x < 0.0f ? -limited : limited;
+            return softLimit ? NoxAudio::SoftLimitSample(sample) : std::clamp(sample, -1.0f, 1.0f);
         }
     }
 
@@ -130,10 +126,11 @@ namespace NoxStudio
         m_DeviceName.clear();
     }
 
-    void StudioPlayer::SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames)
+    void StudioPlayer::SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames, MixExtras extras)
     {
         auto set = std::make_shared<StemSet>();
         set->Stems = std::move(stems);
+        set->Extras = std::move(extras);
         // The set before the last one cannot be in use any more: the callback loads the pointer once per period.
         if (m_Retired.size() > 1)
             m_Retired.erase(m_Retired.begin(), m_Retired.end() - 1);
@@ -189,7 +186,8 @@ namespace NoxStudio
                 continue;
             float panLeft = 1.0f, panRight = 1.0f;
             PanGains(mix.Pan.load(std::memory_order_relaxed), panLeft, panRight);
-            const float gain = mix.Gain.load(std::memory_order_relaxed);
+            const float gain = mix.Gain.load(std::memory_order_relaxed) * set->Extras.SongGain;
+            const std::vector<float>* envelope = t < set->Extras.Envelopes.size() ? set->Extras.Envelopes[t].get() : nullptr;
             const float left = gain * panLeft, right = gain * panRight;
             float peakLeft = 0.0f, peakRight = 0.0f;
             double sumLeft = 0.0, sumRight = 0.0;
@@ -199,8 +197,9 @@ namespace NoxStudio
                 const uint64_t frame = position + i;
                 if (frame >= stemFrames)
                     break;
-                const float l = stem->Interleaved[frame * 2] * left;
-                const float r = stem->Interleaved[frame * 2 + 1] * right;
+                const float moving = envelope && frame < envelope->size() ? (*envelope)[frame] : 1.0f;
+                const float l = stem->Interleaved[frame * 2] * left * moving;
+                const float r = stem->Interleaved[frame * 2 + 1] * right * moving;
                 out[i * 2] += l;
                 out[i * 2 + 1] += r;
                 if (measure)
@@ -215,15 +214,23 @@ namespace NoxStudio
                 m_TrackMeters[t].Add(peakLeft, peakRight, sumLeft, sumRight, frames);
         }
 
+        if (const Stem* rest = set->Extras.Rest.get())
+            for (uint32_t i = 0; i < frames && position + i < rest->Frames(); ++i)
+            {
+                out[i * 2] += rest->Interleaved[(position + i) * 2];
+                out[i * 2 + 1] += rest->Interleaved[(position + i) * 2 + 1];
+            }
+
         const float master = m_MasterGain.load(std::memory_order_relaxed);
+        const bool softLimit = m_SoftLimit.load(std::memory_order_relaxed);
         float peakLeft = 0.0f, peakRight = 0.0f;
         double sumLeft = 0.0, sumRight = 0.0;
         for (uint32_t i = 0; i < frames; ++i)
         {
             float& l = out[i * 2];
             float& r = out[i * 2 + 1];
-            l = SoftLimit(l * master);
-            r = SoftLimit(r * master);
+            l = Finish(l * master, softLimit);
+            r = Finish(r * master, softLimit);
             if (measure)
             {
                 peakLeft = std::max(peakLeft, std::fabs(l));
@@ -287,10 +294,11 @@ namespace NoxStudio
             {
                 const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(frames, total - pos));
                 const float master = m_MasterGain.load(std::memory_order_relaxed);
+                const bool softLimit = m_SoftLimit.load(std::memory_order_relaxed);
                 for (uint32_t i = 0; i < n; ++i)
                 {
-                    out[i * 2] = SoftLimit(out[i * 2] + preview->Interleaved[(pos + i) * 2] * master);
-                    out[i * 2 + 1] = SoftLimit(out[i * 2 + 1] + preview->Interleaved[(pos + i) * 2 + 1] * master);
+                    out[i * 2] = Finish(out[i * 2] + preview->Interleaved[(pos + i) * 2] * master, softLimit);
+                    out[i * 2 + 1] = Finish(out[i * 2 + 1] + preview->Interleaved[(pos + i) * 2 + 1] * master, softLimit);
                 }
                 m_PreviewPos.store(pos + n, std::memory_order_relaxed);
             }

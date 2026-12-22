@@ -1,66 +1,49 @@
 #pragma once
 
-#include <NoxAudio/NodeGraph.h>
+// The instruments and effects as Nox Studio shows them: NoxAudio's own lists (InstrumentLibrary.h, AudioEffects.h) with the dials'
+// captions, ranges and texts for the graph's nodes. What a song keeps are NoxAudio's names and values.
+
+#include <NoxAudio/InstrumentLibrary.h>
+#include <NoxAudio/Music.h>
 
 #include <string>
 #include <vector>
 
 namespace NoxStudio
 {
-    inline constexpr const char* kStudioDrumKit = "Chip Drums";
+    using NoxAudio::InstrumentDial;
+    using NoxAudio::InstrumentInfo;
 
-    struct InstrumentDial
-    {
-        std::string Short;       // label on the graph node ("Bass", "Pitch", "Drive", "Bits", ...)
-        std::string Label;       // full label
-        std::string Description; // plain-English tooltip
-        std::string NodeType;    // audio-graph node type for built-in pin dials (empty for custom builders)
-        std::string Pin;         // input pin name or short hint
-        std::string Unit;        // "dB", "Hz", "s", "ms", "st", "%", ""
-        float Min = 0.0f;
-        float Max = 1.0f;
-        float Default = 0.0f;
-    };
-
-    struct InstrumentInfo
-    {
-        std::string Name;
-        std::string Category;
-        std::string HowItSounds;
-        std::string Nodes;
-        bool Drums = false;
-        std::vector<InstrumentDial> Dials;
-    };
+    inline constexpr const char* kStudioDrumKit = NoxAudio::kChipDrumKit;
 
     struct EffectInfo
     {
         std::string Name;
         std::string Description;
-        std::vector<InstrumentDial> Dials;
+        NoxAudio::AudioEffectType Type = NoxAudio::AudioEffectType::Count;
+        std::vector<InstrumentDial> Dials; // one per parameter of the effect, in its order; Short is the parameter's name
     };
 
-    // An effect node attached to a track's chain in the graph (Instrument -> Effects... -> Mixer).
-    struct TrackEffect
-    {
-        std::string Type;
-        std::vector<float> Dials;
-        bool Bypass = false;
-
-        bool operator==(const TrackEffect& o) const { return Type == o.Type && Dials == o.Dials && Bypass == o.Bypass; }
-        bool operator!=(const TrackEffect& o) const { return !(*this == o); }
-    };
-
+    // Every instrument, grouped by category.
     const std::vector<InstrumentInfo>& StudioInstrumentList();
     const InstrumentInfo* FindStudioInstrument(const std::string& name);
 
+    // What the track plays: a Drums track with an instrument that is no kit plays the chip drums. nullptr: not an instrument this
+    // version knows.
+    const InstrumentInfo* TrackInstrument(const NoxAudio::MusicTrack& track);
+
+    // The effects a track can have.
     const std::vector<EffectInfo>& StudioEffectList();
     const EffectInfo* FindStudioEffect(const std::string& name);
-    TrackEffect MakeDefaultEffect(const std::string& name);
+    const EffectInfo* FindStudioEffect(NoxAudio::AudioEffectType type); // nullptr: one this version does not know
+    std::string EffectName(const NoxAudio::MusicEffect& effect);        // (also of an unknown one)
+    // A new effect of that name with settings that are heard at once.
+    NoxAudio::MusicEffect MakeDefaultEffect(const std::string& name);
 
-    bool BuildStudioInstrument(const std::string& name, const std::vector<float>& values, NoxAudio::NodeGraph& outGraph);
-    bool BuildStudioInstrument(const std::string& name, const std::vector<float>& values,
-                               const std::vector<TrackEffect>& effects, NoxAudio::NodeGraph& outGraph,
-                               uint64_t sampleClipId = 0, float sampleLoopStartSec = 0.0f);
-
+    // What fits under a dial on a node ("Filt Env" for "Filter Envelope").
+    std::string DialCaption(const InstrumentDial& dial);
     std::string FormatDialValue(const InstrumentDial& dial, float value);
+    // The dial's turn, 0..1, and back (octaves for frequencies, whole steps for choices).
+    float DialToUnit(const InstrumentDial& dial, float value);
+    float UnitToDial(const InstrumentDial& dial, float unit);
 }

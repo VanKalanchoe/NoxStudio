@@ -1,16 +1,20 @@
 // NoxStudioTests: the studio's audio core without a window or a sound card -- stems, the live mix (Gain / Pan / Mute / Solo), the
 // playhead (loop, end of song), tempo, WAV and MIDI export. Run from the build folder: NoxStudioTests (exit code 0 = all passed).
 
+#include "Studio/StudioDocument.h"
 #include "Studio/StudioPlayer.h"
 #include "Studio/StudioSession.h"
 
 #include <NoxAudio/AudioClip.h>
+#include <NoxAudio/SongFile.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -195,7 +199,9 @@ namespace
         const uint64_t before = session.LengthFrames();
         player.Seek(session.BeatsToFrames(16.0));
         session.SetTempo(session.Song().Tempo * 2.0);
-        CHECK(!session.StemsOutOfDate());
+        CHECK(session.StemsOutOfDate());
+        CHECK(std::fabs(session.FramesToBeats(player.Position()) - 16.0) < 0.01); // (the old tempo is still heard)
+        session.RenderStems();
         CHECK(std::fabs(session.FramesToBeats(player.Position()) - 16.0) < 0.01);
         // Twice as fast: the notes take half as long (the last notes' release tails stay as long).
         const double notesBefore = 64.0 * 60.0 / 140.0, notesAfter = 64.0 * 60.0 / 280.0;
@@ -440,7 +446,10 @@ namespace
                 session.RenderStems();
                 CHECK(session.Warnings().empty());
                 const std::vector<float> tweaked = MixAll(player, session.LengthFrames());
-                CHECK(MaxDifference(audio, tweaked, std::min(audio.size(), tweaked.size())) > 1e-4f);
+                const bool heard = MaxDifference(audio, tweaked, std::min(audio.size(), tweaked.size())) > 1e-4f;
+                CHECK(heard);
+                if (!heard)
+                    std::printf("  %s: %s\n", info.Name.c_str(), info.Dials[0].Short.c_str());
             }
         }
 
@@ -461,7 +470,7 @@ namespace
         session.RenderStems();
         const std::vector<float> dry = MixAll(player, session.LengthFrames());
         CHECK(session.AddEffect(0, "Bitcrusher") == 0);
-        session.SetEffectDial(0, 0, 0, 3.0f); // 3 bits
+        session.SetEffectDial(0, 0, 0, 3.0f); // Bits
         session.Commit("Add Bitcrusher");
         session.RenderStems();
         CHECK(session.Warnings().empty());
@@ -550,6 +559,8 @@ namespace
     }
 }
 
+#include "DocumentTests.inl"
+
 int main(int argc, char** argv)
 {
     // Utility: NoxStudioTests --decode <in.flac|wav|mp3|ogg> <out.wav>  (for comparing renders with reference audio)
@@ -603,6 +614,12 @@ int main(int argc, char** argv)
     TestChordsAndVoices();
     TestExport();
     TestStudioLibraryAndPS1Boot();
+    TestSongFiles();
+    TestRandomEdits();
+    TestSamplesInSongs();
+    TestAutosave();
+    if (argc >= 3 && std::string(argv[1]) == "--songs") // NoxStudioTests --songs <folder with .nsong files and their .flac>
+        TestGameSongs(argv[2]);
     if (g_Failures == 0)
     {
         std::printf("=== ALL NOXSTUDIO TESTS PASSED ===\n");

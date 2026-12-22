@@ -8,35 +8,100 @@
 #include <future>
 #include <mutex>
 
-#include <NoxAudio/AudioClip.h>
 #include <NoxAudio/AudioGraph.h>
-#include <NoxAudio/AudioHooks.h>
+#include <NoxAudio/SongFile.h>
 
 namespace NoxStudio
 {
     namespace
     {
+        // Equal-power pan of a stereo signal, scaled so the centre is unity (as the player and NoxAudio's mix).
+        void PanGains(float pan, float& left, float& right)
+        {
+            const double angle = (std::clamp(pan, -1.0f, 1.0f) + 1.0) * 3.14159265358979323846 / 4.0;
+            left = static_cast<float>(std::cos(angle) * std::sqrt(2.0));
+            right = static_cast<float>(std::sin(angle) * std::sqrt(2.0));
+        }
         float DbToGain(float db) { return NoxAudio::AudioDSP::DbToGain(db); } // at or below kFaderMinDb silent
 
-        bool SameNotes(const std::vector<NoxAudio::MusicNote>& a, const std::vector<NoxAudio::MusicNote>& b)
+        std::string Utf8(const std::filesystem::path& path)
         {
-            if (a.size() != b.size())
-                return false;
-            for (size_t i = 0; i < a.size(); ++i)
-                if (a[i].Start != b[i].Start || a[i].Length != b[i].Length || a[i].Key != b[i].Key || a[i].Velocity != b[i].Velocity)
-                    return false;
-            return true;
+            const std::u8string text = path.generic_u8string();
+            return std::string(text.begin(), text.end());
+        }
+        std::filesystem::path FromUtf8(const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); }
+
+        // Everything a track's stem is rendered from, as bytes: the same key, the same sound. (`performed`: humanise and swing are in the
+        // notes, and where a note is moved to depends on the notes of all tracks.)
+        std::string TrackKey(const NoxAudio::MusicSong& performed, size_t index, uint32_t sampleRate)
+        {
+            const NoxAudio::MusicTrack& track = performed.Tracks[index];
+            std::string key;
+            auto add = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+            auto text = [&](const std::string& value) { add(value.size()); key += value; };
+            add(index);
+            add(sampleRate);
+            add(performed.Tempo);
+            add(performed.Loop);
+            if (performed.Loop)
+                add(NoxAudio::SongFrames(performed, static_cast<float>(sampleRate)));
+            text(track.Instrument);
+            add(track.Drums);
+            add(track.Voices);
+            add(track.Mode);
+            for (const auto& [name, value] : track.Dials)
+            {
+                text(name);
+                add(value);
+            }
+            if (!track.Sample.empty())
+                text(Utf8(performed.Folder / FromUtf8(track.Sample)));
+            add(track.Effects.size());
+            for (const NoxAudio::MusicEffect& effect : track.Effects)
+            {
+                add(effect.Type);
+                add(effect.Bypass);
+                add(effect.Parameters.size());
+                for (const auto& [name, value] : effect.Parameters)
+                {
+                    text(name);
+                    add(value);
+                }
+            }
+            for (const NoxAudio::MusicNote& note : track.Notes)
+            {
+                add(note.Start);
+                add(note.Length);
+                add(note.Key);
+                add(note.Velocity);
+            }
+            return key;
         }
 
-        // What the track sounds like (a change renders its stem again); the mix (gain, pan, mute) is applied live.
-        bool SameSound(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
+        bool Sends(const NoxAudio::MusicTrack& track) { return track.ReverbSendDb > kFaderMinDb || track.DelaySendDb > kFaderMinDb; }
+
+        // The tracks' stems with their faders do not add up to the finished song: something only the whole mix gives is missing.
+        bool NeedsMix(const NoxAudio::MusicSong& song)
         {
-            return a.Instrument == b.Instrument && a.Drums == b.Drums && a.Voices == b.Voices && a.Mode == b.Mode && SameNotes(a.Notes, b.Notes);
+            return song.LoudnessLufs < 0.0f || !song.Master.empty() || std::any_of(song.Tracks.begin(), song.Tracks.end(), Sends);
+        }
+        bool HasEnvelopes(const NoxAudio::MusicSong& song)
+        {
+            return std::any_of(song.Tracks.begin(), song.Tracks.end(), [](const NoxAudio::MusicTrack& track) { return !track.Fade.empty() || !track.DuckBy.empty(); });
         }
 
-        bool SameTrack(const NoxAudio::MusicTrack& a, const NoxAudio::MusicTrack& b)
+        // The samples' names from `folder` on (a sample on another drive keeps its whole path).
+        void MoveFolder(NoxAudio::MusicSong& song, const std::filesystem::path& folder)
         {
-            return SameSound(a, b) && a.Name == b.Name && a.GainDb == b.GainDb && a.Pan == b.Pan && a.Mute == b.Mute;
+            for (NoxAudio::MusicTrack& track : song.Tracks)
+            {
+                if (track.Sample.empty())
+                    continue;
+                const std::filesystem::path whole = (song.Folder / FromUtf8(track.Sample)).lexically_normal();
+                const std::filesystem::path relative = folder.empty() ? std::filesystem::path() : whole.lexically_relative(folder.lexically_normal());
+                track.Sample = Utf8(relative.empty() ? whole : relative);
+            }
+            song.Folder = folder;
         }
 
         // Real-sample PS1 BIOS startup, matching SCPH-1001's exact 8-channel dual-tone arrangement (60.000 Hz ticks):
@@ -205,76 +270,6 @@ namespace NoxStudio
             return song;
         }
 
-        // Decodes a PlayStation 1 SPU ADPCM (.vag) sample file (48-byte VAGp header + 16-byte blocks of 28 samples).
-        NoxAudio::Ref<NoxAudio::AudioClip> DecodeVagFile(const std::filesystem::path& path, bool& outHasLoop, float& outLoopStartSec)
-        {
-            outHasLoop = false;
-            outLoopStartSec = 0.0f;
-            std::ifstream file(path, std::ios::binary);
-            if (!file)
-                return nullptr;
-            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-            if (bytes.size() < 64 || bytes[0] != 'V' || bytes[1] != 'A' || bytes[2] != 'G' || bytes[3] != 'p')
-                return nullptr;
-            const uint32_t sampleRate = (static_cast<uint32_t>(bytes[16]) << 24) | (static_cast<uint32_t>(bytes[17]) << 16) |
-                                        (static_cast<uint32_t>(bytes[18]) << 8) | static_cast<uint32_t>(bytes[19]);
-            const uint32_t sr = sampleRate >= 4000 && sampleRate <= 192000 ? sampleRate : 44100;
-
-            static constexpr double kFilter[5][2] = {
-                { 0.0, 0.0 },
-                { 60.0 / 64.0, 0.0 },
-                { 115.0 / 64.0, -52.0 / 64.0 },
-                { 98.0 / 64.0, -55.0 / 64.0 },
-                { 122.0 / 64.0, -60.0 / 64.0 }
-            };
-
-            std::vector<float> pcm;
-            pcm.reserve(((bytes.size() - 48) / 16) * 28);
-            double s1 = 0.0, s2 = 0.0;
-            size_t loopStartFrame = 0;
-
-            for (size_t off = 48; off + 16 <= bytes.size(); off += 16)
-            {
-                const int predict = std::clamp((bytes[off] >> 4) & 0x0F, 0, 4);
-                int shift = bytes[off] & 0x0F;
-                if (shift > 12)
-                    shift = 9;
-                const uint8_t flags = bytes[off + 1];
-                if (flags == 0x07)
-                    break;
-                if (flags == 0x06 || flags == 0x04)
-                {
-                    loopStartFrame = pcm.size();
-                }
-                for (int i = 0; i < 14; ++i)
-                {
-                    const uint8_t d = bytes[off + 2 + i];
-                    int nibbles[2] = { d & 0x0F, (d >> 4) & 0x0F };
-                    for (int n = 0; n < 2; ++n)
-                    {
-                        int s = nibbles[n] << 12;
-                        if (s & 0x8000)
-                            s |= ~0xFFFF;
-                        const double sample = std::clamp(static_cast<double>(s >> shift) + s1 * kFilter[predict][0] + s2 * kFilter[predict][1],
-                                                         -32768.0, 32767.0);
-                        s2 = s1;
-                        s1 = sample;
-                        pcm.push_back(static_cast<float>(sample / 32768.0));
-                    }
-                }
-                if (flags == 0x01 || flags == 0x03)
-                {
-                    if (flags == 0x03)
-                        outHasLoop = true;
-                    break;
-                }
-            }
-            if (pcm.empty())
-                return nullptr;
-            outLoopStartSec = static_cast<float>(static_cast<double>(loopStartFrame) / static_cast<double>(sr));
-            return NoxAudio::AudioClip::CreateFromSamples(std::move(pcm), sr, 1, path);
-        }
-
         // Upgrades thin default General MIDI mappings from NoxAudio::ImportMidi into rich studio instruments
         // with proper sub-bass weight so imported .mid files sound full right away.
         void UpgradeMidiInstruments(NoxAudio::MusicSong& song)
@@ -319,7 +314,7 @@ namespace NoxStudio
                     else if (avgKey >= 64.0)
                         track.Instrument = "Super Saw Lead";
                     else
-                        track.Instrument = "Electric Piano";
+                        track.Instrument = "Studio Electric Piano";
                 }
             }
         }
@@ -346,8 +341,8 @@ namespace NoxStudio
             song.Tempo = 114.0;
 
             NoxAudio::MusicTrack flute   = MakeConceptTrack("Solo Violin",   "Solo Violin",   -1.5f,  0.08f);
-            NoxAudio::MusicTrack harp    = MakeConceptTrack("Sunny Banjo",   "Banjo",         -4.5f, -0.32f);
-            NoxAudio::MusicTrack marimba = MakeConceptTrack("Kalimba Bounce","Kalimba",       -3.0f,  0.32f);
+            NoxAudio::MusicTrack harp    = MakeConceptTrack("Sunny Banjo",   "Studio Banjo",         -4.5f, -0.32f);
+            NoxAudio::MusicTrack marimba = MakeConceptTrack("Kalimba Bounce","Studio Kalimba",       -3.0f,  0.32f);
             NoxAudio::MusicTrack bass    = MakeConceptTrack("Acoustic Bass", "Acoustic Bass",  2.0f,  0.00f);
             NoxAudio::MusicTrack strings = MakeConceptTrack("Warm Strings",  "Warm Strings",  -7.5f,  0.00f);
             NoxAudio::MusicTrack drums   = MakeConceptTrack("Breeze Drums",  StudioSession::kDrumKit, -13.5f, 0.00f, true);
@@ -454,10 +449,10 @@ namespace NoxStudio
             song.Tempo = 136.0;
 
             NoxAudio::MusicTrack lead   = MakeConceptTrack("Pluck Lead",     "Pluck Synth",       -1.5f,  0.10f);
-            NoxAudio::MusicTrack chime  = MakeConceptTrack("Marimba Sparkle","Marimba",           -1.5f, -0.24f);
+            NoxAudio::MusicTrack chime  = MakeConceptTrack("Marimba Sparkle","Studio Marimba",           -1.5f, -0.24f);
             NoxAudio::MusicTrack ep     = MakeConceptTrack("FM Bell Chords", "FM Bell Piano",     -3.5f, -0.22f);
             NoxAudio::MusicTrack pulse  = MakeConceptTrack("Chiptune Arp",   "Chiptune Lead",     -6.5f,  0.28f);
-            NoxAudio::MusicTrack bass   = MakeConceptTrack("Electric Bass",  "Electric Bass",      0.5f,  0.00f);
+            NoxAudio::MusicTrack bass   = MakeConceptTrack("Electric Bass",  "Studio Electric Bass",      0.5f,  0.00f);
             NoxAudio::MusicTrack drums  = MakeConceptTrack("Arcade Drums",   StudioSession::kDrumKit, -12.5f, 0.00f, true);
 
             struct BarChord { int32_t root; int32_t fifth; int32_t c[4]; };
@@ -660,8 +655,8 @@ namespace NoxStudio
 
             NoxAudio::MusicTrack flute   = MakeConceptTrack("Night Ocarina", "Ocarina",        -1.5f,  0.10f);
             NoxAudio::MusicTrack harp    = MakeConceptTrack("Star Harp",     "Celtic Harp",    -2.0f, -0.30f);
-            NoxAudio::MusicTrack ep      = MakeConceptTrack("Dream Rhodes",  "Electric Piano", -3.5f,  0.26f);
-            NoxAudio::MusicTrack chime   = MakeConceptTrack("Music Box",     "Music Box",      -3.5f, -0.22f);
+            NoxAudio::MusicTrack ep      = MakeConceptTrack("Dream Rhodes",  "Studio Electric Piano", -3.5f,  0.26f);
+            NoxAudio::MusicTrack chime   = MakeConceptTrack("Music Box",     "Studio Music Box",      -3.5f, -0.22f);
             NoxAudio::MusicTrack bass    = MakeConceptTrack("Deep Sub Bass", "Deep Sub Bass",  -0.5f,  0.00f);
             NoxAudio::MusicTrack strings = MakeConceptTrack("Fantasy Choir", "Choir Pad",      -4.5f,  0.00f);
 
@@ -754,6 +749,13 @@ namespace NoxStudio
     namespace
     {
         std::filesystem::path g_AssetRoot;
+
+        // A song made here bends its peaks; one from a file does what the file says.
+        NoxAudio::MusicSong WithSoftLimit(NoxAudio::MusicSong song)
+        {
+            song.SoftLimit = true;
+            return song;
+        }
     }
 
     void StudioSession::SetAssetRoot(const std::filesystem::path& root) { g_AssetRoot = root; }
@@ -775,43 +777,43 @@ namespace NoxStudio
     {
         if (name == "Meadow Glide (Concept)")
         {
-            SetSong(MakeMeadowGlideSong());
+            SetSong(WithSoftLimit(MakeMeadowGlideSong()));
             // Soften Breeze Drums hi-hats into gentle acoustic brushes
             AddEffect(5, "Filter");
-            SetEffectDial(5, 0, 0, 6500.0f);
-            SetEffectDial(5, 0, 1, 0.0f);
-            m_Committed = Capture();
+            SetEffectParameter(5, 0, "Frequency", 6500.0f);
+            SetEffectParameter(5, 0, "Resonance", 0.707f);
+            m_Committed = m_Song;
             m_SourceName = "Meadow Glide (concept)";
             return true;
         }
         if (name == "Skyhop Arcade (Concept)")
         {
-            SetSong(MakeSkyhopArcadeSong());
+            SetSong(WithSoftLimit(MakeSkyhopArcadeSong()));
             // Warm cozy top-end filter on Arcade Drums so hats & snare sparkle cleanly without white-noise harshness
             AddEffect(5, "Filter");
-            SetEffectDial(5, 0, 0, 5500.0f);
-            SetEffectDial(5, 0, 1, 0.0f);
-            m_Committed = Capture();
+            SetEffectParameter(5, 0, "Frequency", 5500.0f);
+            SetEffectParameter(5, 0, "Resonance", 0.707f);
+            m_Committed = m_Song;
             m_SourceName = "Skyhop Arcade (concept)";
             return true;
         }
         if (name == "Hearth & Quests (Concept)")
         {
-            SetSong(MakeHearthQuestsSong());
-            m_Committed = Capture();
+            SetSong(WithSoftLimit(MakeHearthQuestsSong()));
+            m_Committed = m_Song;
             m_SourceName = "Hearth & Quests (concept)";
             return true;
         }
         if (name == "Starlight Wing (Concept)")
         {
-            SetSong(MakeStarlightWingSong());
+            SetSong(WithSoftLimit(MakeStarlightWingSong()));
             // Subtle tempo-synced stereo Delay on Star Harp for starry shimmer
             AddEffect(1, "Delay");
-            SetEffectDial(1, 0, 0, 254.0f); // 8th-note sync @ 118 BPM
-            SetEffectDial(1, 0, 1, 381.0f); // dotted 8th sync
-            SetEffectDial(1, 0, 2, 0.28f);
-            SetEffectDial(1, 0, 3, -13.0f);
-            m_Committed = Capture();
+            SetEffectParameter(1, 0, "Time Left", 254.0f); // 8th-note sync @ 118 BPM
+            SetEffectParameter(1, 0, "Time Right", 381.0f); // dotted 8th sync
+            SetEffectParameter(1, 0, "Feedback", 0.28f);
+            SetEffectParameter(1, 0, "Wet", -13.0f);
+            m_Committed = m_Song;
             m_SourceName = "Starlight Wing (concept)";
             return true;
         }
@@ -821,7 +823,7 @@ namespace NoxStudio
             const std::filesystem::path dir = g_AssetRoot / "samples" / "ps1";
             if (std::filesystem::exists(dir / "1.vag") && std::filesystem::exists(dir / "2.vag") && std::filesystem::exists(dir / "3.vag"))
             {
-                SetSong(MakePS1BootSampleSong());
+                SetSong(WithSoftLimit(MakePS1BootSampleSong()));
                 struct Spec { size_t Track; const char* File; float Root; float Attack; float Release; float Loop; float Decay; float Sustain; float Fine; };
                 // Exact SCPH-1001 VAB + FL Studio project parameters (Left = 0 ct, Right = +12 ct, exact A-D-S-R envelopes).
                 const Spec specs[8] = {
@@ -838,7 +840,7 @@ namespace NoxStudio
                 bool ok = true;
                 for (const Spec& s : specs)
                 {
-                    if (!LoadSampleForTrack(s.Track, dir / s.File, sampleError, 0.0f))
+                    if (!LoadSampleForTrack(s.Track, dir / s.File, sampleError))
                     {
                         ok = false;
                         break;
@@ -857,37 +859,37 @@ namespace NoxStudio
                     for (size_t t : { size_t(2), size_t(3) })
                     {
                         AddEffect(t, "Filter");
-                        SetEffectDial(t, 0, 0, 11500.0f);
-                        SetEffectDial(t, 0, 1, 0.0f);
+                        SetEffectParameter(t, 0, "Frequency", 11500.0f);
+                        SetEffectParameter(t, 0, "Resonance", 0.707f);
                     }
                     // Lush PS1 Hall Reverb across all 8 tracks (warm HF damping 0.55 preserves glassy chime tail cleanly)
                     for (size_t t = 0; t < TrackCount(); ++t)
                     {
                         AddEffect(t, "Reverb");
                         const size_t fx = Effects(t).size() - 1;
-                        SetEffectDial(t, fx, 0, 5.4f);  // Decay 5.4 s
-                        SetEffectDial(t, fx, 1, 0.90f); // Room size
-                        SetEffectDial(t, fx, 2, -4.0f); // Hall wet level
-                        SetEffectDial(t, fx, 3, 1.0f);  // Full stereo width
-                        SetEffectDial(t, fx, 4, 0.55f); // Balanced HF damping (sparkling chimes, zero static hiss)
+                        SetEffectParameter(t, fx, "Decay Time", 5.4f);  // Decay 5.4 s
+                        SetEffectParameter(t, fx, "Room Size", 0.90f); // Room size
+                        SetEffectParameter(t, fx, "Wet", -4.0f); // Hall wet level
+                        SetEffectParameter(t, fx, "Width", 1.0f);  // Full stereo width
+                        SetEffectParameter(t, fx, "HF Ratio", 0.55f); // Balanced HF damping (sparkling chimes, zero static hiss)
                     }
-                    m_Committed = Capture();
+                    m_Committed = m_Song;
                     m_SourceName = "PS1 Boot (demo)";
                     return true;
                 }
             }
-            SetSong(MakePS1BootSong());
+            SetSong(WithSoftLimit(MakePS1BootSong()));
             // Faster swell on SCE Pad so 0:00 hits with immediate full-spectrum PS1 presence
             SetDial(1, 1, 0.35f); // Swell 0.35s
             // Attach Auto-Pan (sweeping L-R like Sequence Data.txt Pan 40..88) + huge PS1 Hall Reverb on PS Chimes (track 2).
             AddEffect(2, "Auto-Pan");
-            SetEffectDial(2, 0, 0, 1.0f);  // Rate 1.0 Hz
-            SetEffectDial(2, 0, 1, 0.65f); // Depth 65%
+            SetEffectParameter(2, 0, "Rate", 1.0f);  // Rate 1.0 Hz
+            SetEffectParameter(2, 0, "Depth", 0.65f); // Depth 65%
             AddEffect(2, "Reverb");
-            SetEffectDial(2, 1, 0, 6.5f);  // 6.5s PS1 hall decay
-            SetEffectDial(2, 1, 1, 0.94f); // Room size
-            SetEffectDial(2, 1, 2, -2.5f); // Lush wet hall reverb
-            m_Committed = Capture();
+            SetEffectParameter(2, 1, "Decay Time", 6.5f);  // 6.5s PS1 hall decay
+            SetEffectParameter(2, 1, "Room Size", 0.94f); // Room size
+            SetEffectParameter(2, 1, "Wet", -2.5f); // Lush wet hall reverb
+            m_Committed = m_Song;
             m_SourceName = "PS1 Boot (demo)";
             return true;
         }
@@ -897,7 +899,7 @@ namespace NoxStudio
             outError = "There is no demo song called \"" + name + "\".";
             return false;
         }
-        SetSong(std::move(song));
+        SetSong(WithSoftLimit(std::move(song)));
         m_SourceName = name + " (demo)";
         return true;
     }
@@ -914,8 +916,20 @@ namespace NoxStudio
             return false;
         }
         UpgradeMidiInstruments(song);
-        SetSong(std::move(song));
+        SetSong(WithSoftLimit(std::move(song)));
         m_SourceName = path.filename().string();
+        return true;
+    }
+
+    bool StudioSession::LoadSong(NoxAudio::MusicSong song, const std::string& sourceName, std::string& outError)
+    {
+        if (song.Tracks.size() > StudioPlayer::kMaxTracks)
+        {
+            outError = "The song has " + std::to_string(song.Tracks.size()) + " tracks; Nox Studio plays up to " + std::to_string(StudioPlayer::kMaxTracks) + ".";
+            return false;
+        }
+        SetSong(std::move(song));
+        m_SourceName = sourceName;
         return true;
     }
 
@@ -923,24 +937,59 @@ namespace NoxStudio
     {
         m_Player.Stop();
         m_Song = std::move(song);
+        for (NoxAudio::MusicTrack& track : m_Song.Tracks) // (the order a song file has: opened again, it is the same song)
+            std::stable_sort(track.Notes.begin(), track.Notes.end(), [](const NoxAudio::MusicNote& a, const NoxAudio::MusicNote& b) { return a.Start < b.Start; });
         m_Stems.assign(m_Song.Tracks.size(), nullptr);
-        m_StemDirty.assign(m_Song.Tracks.size(), true);
-        m_Dials.assign(m_Song.Tracks.size(), {});
-        m_Effects.assign(m_Song.Tracks.size(), {});
-        m_Samples.assign(m_Song.Tracks.size(), 0);
-        m_SampleLoopStarts.assign(m_Song.Tracks.size(), 0.0f);
-        for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
-            DefaultDials(t);
-        for (size_t t = 0; t < m_Song.Tracks.size() && t < StudioPlayer::kMaxTracks; ++t)
-            m_Player.Track(static_cast<uint32_t>(t)).Solo.store(false);
+        m_StemKeys.assign(m_Song.Tracks.size(), {});
+        m_MixKey.clear();
+        m_Extras = {};
+        m_Problems.clear();
+        m_Warnings.clear();
+        m_MixVolumeDb = m_SongGainDb = 0.0f;
+        m_StemTempo = 0.0;
+        for (uint32_t t = 0; t < StudioPlayer::kMaxTracks; ++t)
+            m_Player.Track(t).Solo.store(false);
         ApplyAllMix();
         m_Player.SetStems({}, 0, 1);
         m_LengthFrames = 0;
         m_Undo.clear();
         m_Redo.clear();
-        m_Committed = Capture();
+        m_Committed = m_Song;
+        Touch();
         ++m_EditRevision;
         ++m_TracksRevision;
+    }
+
+    void StudioSession::SetName(const std::string& name)
+    {
+        m_Song.Name = m_Committed.Name = name; // (not a step of its own)
+        Touch();
+    }
+
+    void StudioSession::SetFolder(const std::filesystem::path& folder)
+    {
+        MoveFolder(m_Song, folder);
+        MoveFolder(m_Committed, folder);
+        Touch();
+    }
+
+    std::string StudioSession::StudioSetting(const std::string& key) const
+    {
+        for (const auto& [name, value] : m_Song.Studio)
+            if (name == key)
+                return value;
+        return {};
+    }
+
+    void StudioSession::SetStudioSetting(const std::string& key, const std::string& value)
+    {
+        for (NoxAudio::MusicSong* song : { &m_Song, &m_Committed }) // (not a step of its own)
+        {
+            std::erase_if(song->Studio, [&](const auto& entry) { return entry.first == key; });
+            if (!value.empty())
+                song->Studio.emplace_back(key, value);
+        }
+        Touch();
     }
 
     // ---- Editing ----------------------------------------------------------------------------------------------------------
@@ -960,10 +1009,13 @@ namespace NoxStudio
         {
             return a.Start != b.Start ? a.Start < b.Start : a.Key < b.Key;
         });
-        if (SameNotes(notes, m_Song.Tracks[track].Notes))
+        if (notes == m_Song.Tracks[track].Notes)
             return;
+        // A note put behind the end of a song with a fixed length: the song goes on to the end of that bar.
+        if (m_Song.LoopBeats > 0.0 && !notes.empty() && notes.back().Start >= m_Song.LoopBeats)
+            m_Song.LoopBeats = std::ceil((notes.back().Start + notes.back().Length) / m_Song.BeatsPerBar - 1e-6) * m_Song.BeatsPerBar;
         m_Song.Tracks[track].Notes = std::move(notes);
-        m_StemDirty[track] = true;
+        Touch();
         ++m_EditRevision;
     }
 
@@ -976,19 +1028,8 @@ namespace NoxStudio
         lead.Name = "Piano";
         lead.Instrument = "Grand Piano";
         song.Tracks.push_back(std::move(lead));
-        SetSong(std::move(song));
+        SetSong(WithSoftLimit(std::move(song)));
         m_SourceName = "New Song";
-    }
-
-    void StudioSession::ResizeTracks()
-    {
-        const size_t count = m_Song.Tracks.size();
-        m_Stems.resize(count);
-        m_StemDirty.resize(count, true);
-        m_Dials.resize(count);
-        m_Effects.resize(count);
-        m_Samples.resize(count, 0);
-        m_SampleLoopStarts.resize(count, 0.0f);
     }
 
     int StudioSession::AddTrack(const std::string& instrument)
@@ -998,13 +1039,13 @@ namespace NoxStudio
         NoxAudio::MusicTrack track;
         track.Name = "Track " + std::to_string(m_Song.Tracks.size() + 1);
         track.Instrument = instrument;
-        track.Drums = instrument == kDrumKit;
+        const InstrumentInfo* info = FindStudioInstrument(instrument);
+        track.Drums = info && info->Drums;
         m_Song.Tracks.push_back(std::move(track));
-        ResizeTracks();
         const size_t index = m_Song.Tracks.size() - 1;
-        m_StemDirty[index] = true;
-        m_Stems[index] = nullptr;
-        DefaultDials(index);
+        m_Stems.push_back(nullptr);
+        m_StemKeys.emplace_back();
+        Touch();
         m_Player.Track(static_cast<uint32_t>(index)).Solo.store(false);
         ApplyMix(index);
         ++m_EditRevision;
@@ -1023,33 +1064,26 @@ namespace NoxStudio
         if (count - 1 < StudioPlayer::kMaxTracks)
             m_Player.Track(static_cast<uint32_t>(count - 1)).Solo.store(false);
         m_Song.Tracks.erase(m_Song.Tracks.begin() + static_cast<std::ptrdiff_t>(track));
-        m_Dials.erase(m_Dials.begin() + static_cast<std::ptrdiff_t>(track));
-        m_Effects.erase(m_Effects.begin() + static_cast<std::ptrdiff_t>(track));
-        m_Samples.erase(m_Samples.begin() + static_cast<std::ptrdiff_t>(track));
-        m_SampleLoopStarts.erase(m_SampleLoopStarts.begin() + static_cast<std::ptrdiff_t>(track));
         m_Stems.erase(m_Stems.begin() + static_cast<std::ptrdiff_t>(track));
-        m_StemDirty.erase(m_StemDirty.begin() + static_cast<std::ptrdiff_t>(track));
-        for (size_t t = track; t < m_StemDirty.size(); ++t)
-            m_StemDirty[t] = true;
+        m_StemKeys.erase(m_StemKeys.begin() + static_cast<std::ptrdiff_t>(track));
+        if (track < m_Extras.Envelopes.size())
+            m_Extras.Envelopes.erase(m_Extras.Envelopes.begin() + static_cast<std::ptrdiff_t>(track));
+        m_Problems.clear();
+        Touch();
         ApplyAllMix();
-        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())));
+        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())), m_Extras);
         ++m_EditRevision;
         ++m_TracksRevision;
     }
 
-    StudioSession::Snapshot StudioSession::Capture() const { return Snapshot{ m_Song, m_Dials, m_Effects, m_Samples, m_MasterDb }; }
-
     bool StudioSession::HasUncommittedChange() const
     {
-        const Snapshot& c = m_Committed;
-        if (c.MasterDb != m_MasterDb || c.Dials != m_Dials || c.Effects != m_Effects || c.Samples != m_Samples ||
-            c.Song.Tempo != m_Song.Tempo || c.Song.Name != m_Song.Name ||
-            c.Song.Tracks.size() != m_Song.Tracks.size())
-            return true;
-        for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
-            if (!SameTrack(c.Song.Tracks[t], m_Song.Tracks[t]))
-                return true;
-        return false;
+        if (m_ChangeRevision != m_ContentRevision)
+        {
+            m_Changed = !(m_Committed == m_Song);
+            m_ChangeRevision = m_ContentRevision;
+        }
+        return m_Changed;
     }
 
     void StudioSession::Commit(const std::string& what)
@@ -1060,7 +1094,8 @@ namespace NoxStudio
         if (m_Undo.size() > kMaxUndoSteps)
             m_Undo.erase(m_Undo.begin());
         m_Redo.clear();
-        m_Committed = Capture();
+        m_Committed = m_Song;
+        m_ChangeRevision = 0;
     }
 
     std::string StudioSession::UndoName() const
@@ -1070,30 +1105,19 @@ namespace NoxStudio
         return m_Undo.empty() ? std::string() : m_Undo.back().What;
     }
 
-    void StudioSession::Restore(const Snapshot& state)
+    void StudioSession::Restore(const NoxAudio::MusicSong& state)
     {
-        const bool sameTracks = state.Song.Tracks.size() == m_Song.Tracks.size();
-        const bool sameTempo = state.Song.Tempo == m_Song.Tempo;
-        std::vector<bool> dirty(state.Song.Tracks.size(), true);
-        if (sameTracks && sameTempo)
-            for (size_t t = 0; t < dirty.size(); ++t)
-                dirty[t] = !SameSound(state.Song.Tracks[t], m_Song.Tracks[t]) || state.Dials[t] != m_Dials[t] ||
-                           state.Effects[t] != m_Effects[t] || state.Samples[t] != m_Samples[t] || m_StemDirty[t];
-        m_Song = state.Song;
-        m_Dials = state.Dials;
-        m_Effects = state.Effects;
-        m_Samples = state.Samples;
-        ResizeTracks();
-        for (size_t t = 0; t < dirty.size(); ++t)
-            if (dirty[t])
-            {
-                m_StemDirty[t] = true;
-                m_Stems[t] = nullptr;
-            }
+        const bool sameTracks = state.Tracks.size() == m_Song.Tracks.size();
+        const std::filesystem::path folder = m_Song.Folder; // (the song may have been saved somewhere else since)
+        m_Song = state;
+        MoveFolder(m_Song, folder);
+        m_Stems.resize(m_Song.Tracks.size());
+        m_StemKeys.resize(m_Song.Tracks.size());
         for (size_t t = m_Song.Tracks.size(); t < StudioPlayer::kMaxTracks; ++t)
             m_Player.Track(static_cast<uint32_t>(t)).Solo.store(false);
-        SetMasterDb(state.MasterDb);
+        Touch();
         ApplyAllMix();
+        m_Committed = m_Song;
         ++m_EditRevision;
         if (!sameTracks)
             ++m_TracksRevision;
@@ -1106,9 +1130,8 @@ namespace NoxStudio
             return false;
         Step step = std::move(m_Undo.back());
         m_Undo.pop_back();
-        m_Redo.push_back(Step{ step.What, Capture() });
+        m_Redo.push_back(Step{ step.What, m_Song });
         Restore(step.State);
-        m_Committed = std::move(step.State);
         return true;
     }
 
@@ -1119,9 +1142,8 @@ namespace NoxStudio
             return false;
         Step step = std::move(m_Redo.back());
         m_Redo.pop_back();
-        m_Undo.push_back(Step{ step.What, Capture() });
+        m_Undo.push_back(Step{ step.What, m_Song });
         Restore(step.State);
-        m_Committed = std::move(step.State);
         return true;
     }
 
@@ -1134,12 +1156,16 @@ namespace NoxStudio
         mix.Gain.store(DbToGain(t.GainDb));
         mix.Pan.store(t.Pan);
         mix.Mute.store(t.Mute);
+        Touch();
     }
 
     void StudioSession::ApplyAllMix()
     {
         for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
             ApplyMix(t);
+        SetMasterDb(m_Song.VolumeDb);
+        m_Player.SetSoftLimit(m_Song.SoftLimit);
+        m_Player.SetLoop(m_Song.Loop);
     }
 
     void StudioSession::SetGainDb(size_t track, float gainDb)
@@ -1170,6 +1196,7 @@ namespace NoxStudio
     {
         if (track < m_Song.Tracks.size() && track < StudioPlayer::kMaxTracks)
             m_Player.Track(static_cast<uint32_t>(track)).Solo.store(solo);
+        Touch();
     }
 
     bool StudioSession::AnySolo() const
@@ -1196,9 +1223,11 @@ namespace NoxStudio
         if (t.Instrument == instrument)
             return;
         t.Instrument = instrument;
-        t.Drums = instrument == kDrumKit;
-        DefaultDials(track);
-        m_StemDirty[track] = true;
+        const InstrumentInfo* info = FindStudioInstrument(instrument);
+        t.Drums = info && info->Drums;
+        t.Dials.clear();
+        t.Sample.clear();
+        Touch();
     }
 
     bool StudioSession::SetVoices(size_t track, int32_t voices)
@@ -1210,7 +1239,7 @@ namespace NoxStudio
         if (t.Voices == voices)
             return false;
         t.Voices = voices;
-        m_StemDirty[track] = true;
+        Touch();
         return true;
     }
 
@@ -1222,216 +1251,220 @@ namespace NoxStudio
         if (t.Mode == mode)
             return false;
         t.Mode = mode;
-        m_StemDirty[track] = true;
+        Touch();
         return true;
     }
 
-    void StudioSession::DefaultDials(size_t track)
+    std::vector<float> StudioSession::DialValues(size_t track) const
     {
-        std::vector<float>& values = m_Dials[track];
-        values.clear();
+        std::vector<float> values;
+        if (track >= m_Song.Tracks.size())
+            return values;
         const NoxAudio::MusicTrack& t = m_Song.Tracks[track];
-        if (const InstrumentInfo* info = t.Drums ? nullptr : FindStudioInstrument(t.Instrument))
+        if (const InstrumentInfo* info = TrackInstrument(t))
+        {
             for (const InstrumentDial& dial : info->Dials)
                 values.push_back(dial.Default);
-    }
-
-    const std::vector<float>& StudioSession::DialValues(size_t track) const
-    {
-        static const std::vector<float> s_None;
-        return track < m_Dials.size() ? m_Dials[track] : s_None;
+            for (const auto& [name, value] : t.Dials)
+                if (const int32_t index = NoxAudio::FindInstrumentDial(*info, name); index >= 0)
+                    values[static_cast<size_t>(index)] = value;
+        }
+        return values;
     }
 
     void StudioSession::SetDial(size_t track, size_t dial, float value)
     {
-        if (track >= m_Dials.size() || dial >= m_Dials[track].size())
+        if (track >= m_Song.Tracks.size())
             return;
-        const InstrumentInfo* info = FindStudioInstrument(m_Song.Tracks[track].Instrument);
+        NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        const InstrumentInfo* info = TrackInstrument(t);
         if (!info || dial >= info->Dials.size())
             return;
-        value = std::clamp(value, info->Dials[dial].Min, info->Dials[dial].Max);
-        if (m_Dials[track][dial] == value)
+        const InstrumentDial& d = info->Dials[dial];
+        value = std::clamp(value, d.Min, d.Max);
+        if (DialValues(track)[dial] == value)
             return;
-        m_Dials[track][dial] = value;
-        m_StemDirty[track] = true;
+        const auto kept = std::find_if(t.Dials.begin(), t.Dials.end(), [&](const auto& entry) { return entry.first == d.Short; });
+        if (value == d.Default)
+        {
+            if (kept != t.Dials.end())
+                t.Dials.erase(kept);
+        }
+        else if (kept != t.Dials.end())
+            kept->second = value;
+        else
+            t.Dials.emplace_back(d.Short, value);
+        Touch();
     }
 
     void StudioSession::ResetDials(size_t track)
     {
-        if (track >= m_Dials.size())
+        if (track >= m_Song.Tracks.size())
             return;
-        const std::vector<float> before = m_Dials[track];
-        DefaultDials(track);
-        if (before != m_Dials[track])
-            m_StemDirty[track] = true;
+        m_Song.Tracks[track].Dials.clear();
+        Touch();
     }
 
-    const std::vector<TrackEffect>& StudioSession::Effects(size_t track) const
+    const std::vector<NoxAudio::MusicEffect>& StudioSession::Effects(size_t track) const
     {
-        static const std::vector<TrackEffect> s_None;
-        return track < m_Effects.size() ? m_Effects[track] : s_None;
+        static const std::vector<NoxAudio::MusicEffect> s_None;
+        return track < m_Song.Tracks.size() ? m_Song.Tracks[track].Effects : s_None;
+    }
+
+    std::vector<float> StudioSession::EffectDialValues(const NoxAudio::MusicEffect& effect)
+    {
+        std::vector<float> values;
+        if (const EffectInfo* info = FindStudioEffect(effect.Type))
+            for (const InstrumentDial& dial : info->Dials)
+            {
+                values.push_back(dial.Default);
+                for (const auto& [name, value] : effect.Parameters)
+                    if (name == dial.Short)
+                        values.back() = value;
+            }
+        return values;
     }
 
     int StudioSession::AddEffect(size_t track, const std::string& effectType)
     {
-        if (track >= m_Effects.size() || !FindStudioEffect(effectType))
+        if (track >= m_Song.Tracks.size() || !FindStudioEffect(effectType))
             return -1;
-        m_Effects[track].push_back(MakeDefaultEffect(effectType));
-        m_StemDirty[track] = true;
+        m_Song.Tracks[track].Effects.push_back(MakeDefaultEffect(effectType));
+        Touch();
         ++m_EditRevision;
         ++m_TracksRevision;
-        return static_cast<int>(m_Effects[track].size()) - 1;
+        return static_cast<int>(m_Song.Tracks[track].Effects.size()) - 1;
     }
 
     void StudioSession::RemoveEffect(size_t track, size_t effectIndex)
     {
-        if (track >= m_Effects.size() || effectIndex >= m_Effects[track].size())
+        if (effectIndex >= Effects(track).size())
             return;
-        m_Effects[track].erase(m_Effects[track].begin() + static_cast<std::ptrdiff_t>(effectIndex));
-        m_StemDirty[track] = true;
+        std::vector<NoxAudio::MusicEffect>& effects = m_Song.Tracks[track].Effects;
+        effects.erase(effects.begin() + static_cast<std::ptrdiff_t>(effectIndex));
+        Touch();
         ++m_EditRevision;
         ++m_TracksRevision;
     }
 
+    void StudioSession::SetEffectParameter(size_t track, size_t effectIndex, const std::string& name, float value)
+    {
+        if (effectIndex >= Effects(track).size())
+            return;
+        NoxAudio::MusicEffect& effect = m_Song.Tracks[track].Effects[effectIndex];
+        const EffectInfo* info = FindStudioEffect(effect.Type);
+        if (!info)
+            return;
+        for (const InstrumentDial& dial : info->Dials)
+            if (dial.Short == name)
+            {
+                value = std::clamp(value, dial.Min, dial.Max);
+                const auto kept = std::find_if(effect.Parameters.begin(), effect.Parameters.end(), [&](const auto& entry) { return entry.first == name; });
+                if ((kept != effect.Parameters.end() ? kept->second : dial.Default) == value)
+                    return;
+                if (value == dial.Default)
+                    effect.Parameters.erase(kept);
+                else if (kept != effect.Parameters.end())
+                    kept->second = value;
+                else
+                    effect.Parameters.emplace_back(name, value);
+                Touch();
+            }
+    }
+
     void StudioSession::SetEffectDial(size_t track, size_t effectIndex, size_t dial, float value)
     {
-        if (track >= m_Effects.size() || effectIndex >= m_Effects[track].size())
+        if (effectIndex >= Effects(track).size())
             return;
-        TrackEffect& fx = m_Effects[track][effectIndex];
-        const EffectInfo* info = FindStudioEffect(fx.Type);
-        if (!info || dial >= info->Dials.size() || dial >= fx.Dials.size())
-            return;
-        value = std::clamp(value, info->Dials[dial].Min, info->Dials[dial].Max);
-        if (fx.Dials[dial] == value)
-            return;
-        fx.Dials[dial] = value;
-        m_StemDirty[track] = true;
+        const EffectInfo* info = FindStudioEffect(Effects(track)[effectIndex].Type);
+        if (info && dial < info->Dials.size())
+            SetEffectParameter(track, effectIndex, info->Dials[dial].Short, value);
     }
 
     void StudioSession::SetEffectBypass(size_t track, size_t effectIndex, bool bypass)
     {
-        if (track >= m_Effects.size() || effectIndex >= m_Effects[track].size())
+        if (effectIndex >= Effects(track).size() || Effects(track)[effectIndex].Bypass == bypass)
             return;
-        if (m_Effects[track][effectIndex].Bypass == bypass)
-            return;
-        m_Effects[track][effectIndex].Bypass = bypass;
-        m_StemDirty[track] = true;
+        m_Song.Tracks[track].Effects[effectIndex].Bypass = bypass;
+        Touch();
+        ++m_EditRevision;
     }
 
     void StudioSession::PreviewNote(size_t track, int32_t key, float velocity)
     {
         if (track >= m_Song.Tracks.size())
             return;
+        // The track alone with one note: its instrument, dials, sample and effects.
         NoxAudio::MusicSong one;
-        one.Tempo = 120.0;
+        one.Folder = m_Song.Folder;
         NoxAudio::MusicTrack t = m_Song.Tracks[track];
-        t.Notes.clear();
-        t.Notes.push_back({ 0.0, 0.65, std::clamp(key, 0, 127), std::clamp(velocity, 0.1f, 1.0f) });
+        t.Notes = { { 0.0, 0.65, std::clamp(key, 0, 127), std::clamp(velocity, 0.1f, 1.0f) } };
         t.Mute = false;
-        t.GainDb = std::clamp(t.GainDb, -12.0f, 0.0f);
-        t.Pan = 0.0f;
-        const std::string instName = t.Instrument;
-        if (!t.Drums && FindStudioInstrument(instName))
-            t.Instrument = "preview|" + instName;
         one.Tracks.push_back(std::move(t));
-
         NoxAudio::MusicRenderSettings settings;
         settings.SampleRate = static_cast<float>(m_Player.SampleRate());
         settings.MaxTailSeconds = 0.8f;
-        const std::vector<float> dials = DialValues(track);
-        const std::vector<TrackEffect> fxs = Effects(track);
-        const uint64_t sampleId = TrackSampleId(track);
-        const float sampleLoopStart = TrackSampleLoopStart(track);
-        settings.ResolveInstrument = [&dials, &fxs, sampleId, sampleLoopStart](const std::string& name, NoxAudio::NodeGraph& outGraph)
-        {
-            const size_t bar = name.find('|');
-            if (bar == std::string::npos)
-                return !fxs.empty() && BuildStudioInstrument(name, {}, fxs, outGraph, 0, 0.0f);
-            return BuildStudioInstrument(name.substr(bar + 1), dials, fxs, outGraph, sampleId, sampleLoopStart);
-        };
+        settings.OnlyTrack = 0;
+        settings.UnityTrackMix = settings.VoicesOnly = true;
         NoxAudio::MusicRenderResult result;
-        std::string err;
-        if (NoxAudio::RenderSong(one, settings, result, err) && !result.Interleaved.empty())
-        {
-            auto stem = std::make_shared<Stem>();
-            stem->Interleaved = std::move(result.Interleaved);
-            m_Player.PlayPreview(std::move(stem));
-        }
+        std::string error;
+        std::vector<std::string> warnings;
+        if (!NoxAudio::RenderSong(one, settings, result, error) || result.Interleaved.empty())
+            return;
+        const bool effects = !one.Tracks[0].Effects.empty();
+        if (effects && !NoxAudio::RenderTrackEffects(one, 0, settings.SampleRate, result.Interleaved.size() / 2 + m_Player.SampleRate() * 2, result.Interleaved, warnings, error))
+            return;
+        const float gain = DbToGain(std::clamp(m_Song.Tracks[track].GainDb + m_SongGainDb, -12.0f, 6.0f));
+        for (float& sample : result.Interleaved)
+            sample *= gain;
+        auto stem = std::make_shared<Stem>();
+        stem->Interleaved = std::move(result.Interleaved);
+        m_Player.PlayPreview(std::move(stem));
     }
 
-    bool StudioSession::LoadSampleForTrack(size_t track, const std::filesystem::path& path, std::string& outError, float preShiftSemitones)
+    bool StudioSession::LoadSampleForTrack(size_t track, const std::filesystem::path& path, std::string& outError)
     {
         if (track >= m_Song.Tracks.size())
         {
             outError = "No track selected.";
             return false;
         }
-        std::string ext = path.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        bool hasLoop = false;
-        float loopStartSec = 0.0f;
-        NoxAudio::Ref<NoxAudio::AudioClip> clip;
-        if (ext == ".vag")
-            clip = DecodeVagFile(path, hasLoop, loopStartSec);
-        else
-            clip = NoxAudio::AudioClip::Load(path, NoxAudio::AudioLoadType::DecompressOnLoad);
-        if (!clip || clip->GetFrameCount() == 0)
-        {
-            outError = "Could not decode audio file \"" + path.filename().string() + "\".";
+        NoxAudio::InstrumentSample sample;
+        std::error_code code;
+        std::filesystem::path whole = std::filesystem::absolute(path, code);
+        if (code || !NoxAudio::LoadInstrumentSample(whole, sample, outError))
             return false;
-        }
-        if (std::fabs(preShiftSemitones) > 0.01f)
-        {
-            // Play the clip faster / slower first (linear resampling) so notes far from its root key stay inside the Wave Player's pitch range.
-            const double ratio = std::exp2(static_cast<double>(preShiftSemitones) / 12.0);
-            const uint32_t channels = clip->GetChannels();
-            const std::vector<float>& src = clip->GetSamples();
-            const uint64_t srcFrames = clip->GetFrameCount();
-            const uint64_t dstFrames = static_cast<uint64_t>(static_cast<double>(srcFrames) / ratio);
-            std::vector<float> dst(static_cast<size_t>(dstFrames) * channels);
-            for (uint64_t i = 0; i < dstFrames; ++i)
-            {
-                const double pos = static_cast<double>(i) * ratio;
-                const uint64_t i0 = std::min<uint64_t>(static_cast<uint64_t>(pos), srcFrames - 1);
-                const uint64_t i1 = std::min<uint64_t>(i0 + 1, srcFrames - 1);
-                const float f = static_cast<float>(pos - static_cast<double>(i0));
-                for (uint32_t c = 0; c < channels; ++c)
-                    dst[static_cast<size_t>(i) * channels + c] = src[static_cast<size_t>(i0) * channels + c] * (1.0f - f) +
-                                                                   src[static_cast<size_t>(i1) * channels + c] * f;
-            }
-            const uint32_t rate = clip->GetSampleRate();
-            clip = NoxAudio::AudioClip::CreateFromSamples(std::move(dst), rate, channels, path);
-            loopStartSec = static_cast<float>(loopStartSec / ratio);
-        }
-        const uint64_t id = m_NextSampleId++;
-        NoxAudio::AudioClipRegistry::Register(id, clip);
-        m_Samples[track] = id;
-        m_SampleLoopStarts[track] = loopStartSec;
-        m_Song.Tracks[track].Instrument = "Sampler";
-        m_Song.Tracks[track].Drums = false;
-        DefaultDials(track);
-        if (hasLoop && m_Dials[track].size() > 3)
-            m_Dials[track][3] = 1.0f; // Enable Loop dial automatically for looped .vag samples
-        m_StemDirty[track] = true;
+        NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        t.Instrument = NoxAudio::kSampler;
+        t.Drums = false;
+        t.Dials.clear();
+        if (sample.HasLoop)
+            t.Dials.emplace_back("Loop", 1.0f); // (the file says that it loops)
+        t.Sample = Utf8(whole);
+        MoveFolder(m_Song, m_Song.Folder);
+        Touch();
         ++m_EditRevision;
         ++m_TracksRevision;
         return true;
     }
 
-    uint64_t StudioSession::TrackSampleId(size_t track) const
-    {
-        return track < m_Samples.size() ? m_Samples[track] : 0;
-    }
-
-    float StudioSession::TrackSampleLoopStart(size_t track) const
-    {
-        return track < m_SampleLoopStarts.size() ? m_SampleLoopStarts[track] : 0.0f;
-    }
+    std::string StudioSession::TrackProblem(size_t track) const { return track < m_Problems.size() ? m_Problems[track] : std::string(); }
 
     void StudioSession::SetMasterDb(float db)
     {
-        m_MasterDb = std::clamp(db, kFaderMinDb, kFaderMaxDb);
-        m_Player.MasterGain().store(DbToGain(m_MasterDb));
+        m_Song.VolumeDb = std::clamp(db, kFaderMinDb, kFaderMaxDb);
+        m_Player.MasterGain().store(m_Song.VolumeDb <= kFaderMinDb ? 0.0f : NoxAudio::AudioDSP::DbToLinear(m_Song.VolumeDb - m_MixVolumeDb));
+        Touch();
+    }
+
+    void StudioSession::SetLoop(bool loop)
+    {
+        m_Player.SetLoop(loop);
+        if (m_Song.Loop == loop)
+            return;
+        m_Song.Loop = loop;
+        Touch();
+        ++m_EditRevision;
     }
 
     void StudioSession::SetTempo(double tempo)
@@ -1439,36 +1472,66 @@ namespace NoxStudio
         tempo = std::clamp(tempo, 20.0, 400.0);
         if (std::fabs(tempo - m_Song.Tempo) < 1e-6)
             return;
-        // Keep the playhead on the same beat.
-        const double beat = FramesToBeats(m_Player.Position());
-        m_Song.Tempo = tempo;
-        std::fill(m_StemDirty.begin(), m_StemDirty.end(), true);
-        RenderStems();
-        m_Player.Seek(BeatsToFrames(beat));
+        m_Song.Tempo = tempo; // (what is heard keeps the old one until it is rendered; the playhead then stays on its beat)
+        Touch();
     }
 
-    bool StudioSession::StemsOutOfDate() const
+    const std::vector<std::string>& StudioSession::CurrentKeys() const
     {
-        return std::any_of(m_StemDirty.begin(), m_StemDirty.end(), [](bool dirty) { return dirty; });
+        if (m_KeysRevision != m_ContentRevision)
+        {
+            const NoxAudio::MusicSong performed = NoxAudio::PerformSong(m_Song);
+            m_Keys.clear();
+            for (size_t t = 0; t < performed.Tracks.size(); ++t)
+                m_Keys.push_back(TrackKey(performed, t, m_Player.SampleRate()));
+            m_KeysRevision = m_ContentRevision;
+        }
+        return m_Keys;
     }
+
+    std::string StudioSession::CurrentMixKey() const
+    {
+        const bool mixed = NeedsMix(m_Song);
+        if (!mixed && !HasEnvelopes(m_Song))
+            return {};
+        // (the song without what the stems are made of, as its text)
+        NoxAudio::MusicSong rest = m_Song;
+        for (NoxAudio::MusicTrack& track : rest.Tracks)
+        {
+            track.Notes.clear();
+            track.Dials.clear();
+            track.Effects.clear();
+            if (!mixed) // (heard at once, without a new mix)
+                track.GainDb = track.Pan = 0.0f;
+        }
+        if (!mixed)
+            rest.VolumeDb = 0.0f;
+        std::string key = NoxAudio::SongText(rest);
+        for (size_t t = 0; mixed && t < m_Song.Tracks.size() && t < StudioPlayer::kMaxTracks; ++t)
+            key += m_Player.Track(static_cast<uint32_t>(t)).Solo.load() ? '1' : '0';
+        return key;
+    }
+
+    bool StudioSession::StemsOutOfDate() const { return m_StemKeys != CurrentKeys(); }
+
+    bool StudioSession::MixOutOfDate() const { return !StemsOutOfDate() && m_MixKey != CurrentMixKey(); }
 
     StudioSession::RenderJob StudioSession::PrepareRenderJob(uint64_t generation) const
     {
-        // Ensure the instrument table is initialized on the calling thread before worker threads read it.
-        (void)StudioInstrumentList();
+        (void)StudioInstrumentList(); // (made on this thread, before the worker threads read it)
         RenderJob job;
         job.Generation = generation;
-        job.Song = m_Song;
-        for (size_t t = 0; t < job.Song.Tracks.size(); ++t)
-            if (!job.Song.Tracks[t].Drums && FindStudioInstrument(job.Song.Tracks[t].Instrument))
-                job.Song.Tracks[t].Instrument = std::to_string(t) + "|" + job.Song.Tracks[t].Instrument;
-        for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
-            if (m_StemDirty[t])
+        job.Song = NoxAudio::PerformSong(m_Song);
+        job.Keys = CurrentKeys();
+        job.MixKey = CurrentMixKey();
+        job.Stems = m_Stems;
+        job.Problems = m_Problems;
+        for (size_t t = 0; t < job.Keys.size(); ++t)
+        {
+            if (!m_Stems[t] || m_StemKeys[t] != job.Keys[t])
                 job.DirtyTracks.push_back(t);
-        job.Dials = m_Dials;
-        job.Effects = m_Effects;
-        job.Samples = m_Samples;
-        job.SampleLoopStarts = m_SampleLoopStarts;
+            job.Solo.push_back(t < StudioPlayer::kMaxTracks && m_Player.Track(static_cast<uint32_t>(t)).Solo.load());
+        }
         job.SampleRate = static_cast<float>(m_Player.SampleRate());
         return job;
     }
@@ -1476,100 +1539,175 @@ namespace NoxStudio
     StudioSession::RenderOutput StudioSession::ExecuteRenderJob(const RenderJob& job)
     {
         const auto start = std::chrono::steady_clock::now();
-        RenderOutput resultOut;
-        resultOut.Generation = job.Generation;
-        resultOut.Tracks = job.DirtyTracks;
-        resultOut.Stems.resize(job.DirtyTracks.size());
+        const NoxAudio::MusicSong& song = job.Song;
+        RenderOutput out;
+        out.Generation = job.Generation;
+        out.Stems = job.Stems;
+        out.Keys = job.Keys;
+        out.MixKey = job.MixKey;
+        out.Tempo = song.Tempo;
+        out.Problems = job.Problems;
+        out.Problems.resize(song.Tracks.size());
 
-        struct TrackRenderOut
+        // Each track that changed: its voices, then its effects.
+        struct TrackOut
         {
-            std::shared_ptr<Stem> StemData;
+            std::shared_ptr<Stem> StemData = std::make_shared<Stem>();
+            std::string Problem;
             std::vector<std::string> Warnings;
         };
-
-        auto renderOne = [&job](size_t t) -> TrackRenderOut
+        auto renderOne = [&job, &song](size_t t)
         {
-            TrackRenderOut out;
-            out.StemData = std::make_shared<Stem>();
+            TrackOut track;
+            const std::string& name = song.Tracks[t].Name;
             NoxAudio::MusicRenderSettings settings;
             settings.SampleRate = job.SampleRate;
-            settings.MaxTailSeconds = 18.0f; // Allow long PS1/cathedral releases & reverb tails to ring out cleanly
+            settings.MaxTailSeconds = NoxAudio::kSongTailSeconds;
             settings.OnlyTrack = static_cast<int32_t>(t);
-            settings.UnityTrackMix = true;
-            settings.ResolveInstrument = [&job, t](const std::string& name, NoxAudio::NodeGraph& outGraph)
-            {
-                const size_t bar = name.find('|');
-                if (bar == std::string::npos)
-                {
-                    if (t >= job.Effects.size() || job.Effects[t].empty())
-                        return false;
-                    return BuildStudioInstrument(name, {}, job.Effects[t], outGraph, 0, 0.0f);
-                }
-                const size_t track = static_cast<size_t>(std::stoul(name.substr(0, bar)));
-                static const std::vector<float> kEmptyDials;
-                static const std::vector<TrackEffect> kEmptyFx;
-                const auto& dials = track < job.Dials.size() ? job.Dials[track] : kEmptyDials;
-                const auto& fx = track < job.Effects.size() ? job.Effects[track] : kEmptyFx;
-                const uint64_t sampleId = track < job.Samples.size() ? job.Samples[track] : 0;
-                const float loopStart = track < job.SampleLoopStarts.size() ? job.SampleLoopStarts[track] : 0.0f;
-                return BuildStudioInstrument(name.substr(bar + 1), dials, fx, outGraph, sampleId, loopStart);
-            };
+            settings.UnityTrackMix = settings.VoicesOnly = true;
             NoxAudio::MusicRenderResult result;
-            std::string error;
-            if (NoxAudio::RenderSong(job.Song, settings, result, error))
-                out.StemData->Interleaved = std::move(result.Interleaved);
-            else
-                out.Warnings.push_back(job.Song.Tracks[t].Name + ": " + error);
+            if (!NoxAudio::RenderSong(song, settings, result, track.Problem))
+            {
+                track.Warnings.push_back(name + ": " + track.Problem);
+                return track;
+            }
             for (const std::string& warning : result.Warnings)
                 if (warning.find("clip") == std::string::npos)
-                    out.Warnings.push_back(job.Song.Tracks[t].Name + ": " + warning);
-            return out;
-        };
-
-        if (job.DirtyTracks.size() == 1)
-        {
-            TrackRenderOut out = renderOne(job.DirtyTracks[0]);
-            resultOut.Stems[0] = std::move(out.StemData);
-            for (std::string& w : out.Warnings)
-                resultOut.Warnings.push_back(std::move(w));
-        }
-        else if (job.DirtyTracks.size() > 1)
-        {
-            std::vector<std::future<TrackRenderOut>> jobs;
-            jobs.reserve(job.DirtyTracks.size());
-            for (size_t t : job.DirtyTracks)
-                jobs.push_back(std::async(std::launch::async, renderOne, t));
-            for (size_t i = 0; i < job.DirtyTracks.size(); ++i)
+                    track.Warnings.push_back(name + ": " + warning);
+            std::vector<float>& audio = result.Interleaved;
+            const bool effects = !song.Tracks[t].Effects.empty();
+            const size_t own = audio.size() / 2;
+            const size_t frames = song.Loop ? NoxAudio::SongFrames(song, job.SampleRate) : own + (effects ? static_cast<size_t>(job.SampleRate * 12.0f) : 0);
+            if ((effects || song.Loop) && !NoxAudio::RenderTrackEffects(song, t, job.SampleRate, frames, audio, track.Warnings, track.Problem))
             {
-                TrackRenderOut out = jobs[i].get();
-                resultOut.Stems[i] = std::move(out.StemData);
-                for (std::string& w : out.Warnings)
-                    resultOut.Warnings.push_back(std::move(w));
+                track.Warnings.push_back(name + ": " + track.Problem);
+                audio.clear();
+            }
+            if (!song.Loop)
+            {
+                size_t end = audio.size() / 2;
+                while (end > 0 && std::fabs(audio[end * 2 - 2]) < 1.0e-5f && std::fabs(audio[end * 2 - 1]) < 1.0e-5f)
+                    --end;
+                audio.resize(std::min(audio.size(), (end + static_cast<size_t>(job.SampleRate * 0.25f)) * 2));
+            }
+            track.StemData->Interleaved = std::move(audio);
+            return track;
+        };
+        std::vector<std::future<TrackOut>> jobs;
+        for (size_t t : job.DirtyTracks)
+            jobs.push_back(std::async(job.DirtyTracks.size() > 1 ? std::launch::async : std::launch::deferred, renderOne, t));
+        for (size_t i = 0; i < jobs.size(); ++i)
+        {
+            TrackOut track = jobs[i].get();
+            out.Stems[job.DirtyTracks[i]] = std::move(track.StemData);
+            out.Problems[job.DirtyTracks[i]] = std::move(track.Problem);
+            for (std::string& warning : track.Warnings)
+                out.Warnings.push_back(std::move(warning));
+        }
+        for (const std::shared_ptr<const Stem>& stem : out.Stems)
+            if (stem)
+                out.LengthFrames = std::max(out.LengthFrames, stem->Frames());
+        const size_t frames = NoxAudio::SongFrames(song, job.SampleRate, static_cast<size_t>(out.LengthFrames));
+
+        if (HasEnvelopes(song))
+            for (const NoxAudio::MusicTrack& track : song.Tracks)
+            {
+                std::vector<float> envelope = NoxAudio::TrackEnvelope(song, track, frames, job.SampleRate);
+                out.Extras.Envelopes.push_back(envelope.empty() ? nullptr : std::make_shared<const std::vector<float>>(std::move(envelope)));
+            }
+
+        // What the whole mix gives and the tracks do not: the finished song minus the tracks as the player mixes them.
+        if (NeedsMix(song) && frames > 0)
+        {
+            const bool anySolo = std::find(job.Solo.begin(), job.Solo.end(), true) != job.Solo.end();
+            NoxAudio::MusicSong mixed = song;
+            mixed.SoftLimit = false; // (the player's, after the master fader)
+            if (mixed.LoudnessLufs >= 0.0f)
+                mixed.VolumeDb = 0.0f; // (the player's too)
+            out.VolumeDb = mixed.VolumeDb;
+            NoxAudio::MusicMixSettings settings;
+            settings.SampleRate = job.SampleRate;
+            settings.Frames = frames;
+            auto mix = [&](bool solo, NoxAudio::MusicRenderResult& result)
+            {
+                std::string error;
+                const bool ok = NoxAudio::MixTracks(mixed, [&](size_t t) -> const std::vector<float>*
+                {
+                    const bool heard = !song.Tracks[t].Mute && (!solo || job.Solo[t]) && out.Stems[t];
+                    return heard ? &out.Stems[t]->Interleaved : nullptr;
+                }, settings, result, error);
+                if (!ok)
+                    out.Warnings.push_back(error);
+                return ok;
+            };
+            NoxAudio::MusicRenderResult whole, soloed;
+            bool ok = mix(false, whole);
+            if (ok && anySolo) // (as loud as they are in the whole song)
+            {
+                settings.LoudnessGainDb = whole.GainDb;
+                ok = mix(true, soloed);
+            }
+            if (ok)
+            {
+                for (std::string& warning : whole.Warnings)
+                    out.Warnings.push_back(std::move(warning));
+                out.SongGainDb = whole.GainDb;
+                out.Extras.SongGain = NoxAudio::AudioDSP::DbToLinear(whole.GainDb);
+                std::vector<float> rest = std::move(anySolo ? soloed.Interleaved : whole.Interleaved);
+                size_t end = rest.size() / 2;
+                while (!song.Loop && end > 0 && std::fabs(rest[end * 2 - 2]) < 1.0e-5f && std::fabs(rest[end * 2 - 1]) < 1.0e-5f)
+                    --end;
+                end = std::min(rest.size() / 2, end + static_cast<size_t>(job.SampleRate * 0.25f));
+                rest.resize(end * 2);
+                out.LengthFrames = std::max<uint64_t>(out.LengthFrames, end);
+                for (size_t t = 0; t < song.Tracks.size(); ++t)
+                {
+                    const NoxAudio::MusicTrack& track = song.Tracks[t];
+                    if (track.Mute || (anySolo && !job.Solo[t]) || !out.Stems[t])
+                        continue;
+                    float left = 1.0f, right = 1.0f;
+                    PanGains(track.Pan, left, right);
+                    const float gain = DbToGain(track.GainDb) * out.Extras.SongGain;
+                    const std::vector<float>& audio = out.Stems[t]->Interleaved;
+                    const std::vector<float>* envelope = t < out.Extras.Envelopes.size() ? out.Extras.Envelopes[t].get() : nullptr;
+                    for (size_t i = 0; i < std::min(end, audio.size() / 2); ++i)
+                    {
+                        const float moving = envelope && i < envelope->size() ? (*envelope)[i] : 1.0f;
+                        rest[i * 2] -= audio[i * 2] * gain * left * moving;
+                        rest[i * 2 + 1] -= audio[i * 2 + 1] * gain * right * moving;
+                    }
+                }
+                auto stem = std::make_shared<Stem>();
+                stem->Interleaved = std::move(rest);
+                out.Extras.Rest = std::move(stem);
             }
         }
-        resultOut.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        return resultOut;
+        if (song.Loop)
+            out.LengthFrames = frames;
+        out.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return out;
     }
 
     bool StudioSession::ApplyRenderOutput(RenderOutput&& out, uint64_t expectedGeneration)
     {
-        if (out.Generation != expectedGeneration)
+        if (out.Generation != expectedGeneration || out.Stems.size() != m_Song.Tracks.size())
             return false;
+        const double beat = FramesToBeats(m_Player.Position());
+        const bool otherTempo = m_StemTempo > 0.0 && m_StemTempo != out.Tempo;
         m_Warnings = std::move(out.Warnings);
-        for (size_t i = 0; i < out.Tracks.size() && i < out.Stems.size(); ++i)
-        {
-            const size_t t = out.Tracks[i];
-            if (t < m_Stems.size())
-            {
-                m_Stems[t] = std::move(out.Stems[i]);
-                m_StemDirty[t] = false;
-            }
-        }
-        m_LengthFrames = 0;
-        for (const auto& stem : m_Stems)
-            if (stem)
-                m_LengthFrames = std::max(m_LengthFrames, stem->Frames());
-        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())));
+        m_Problems = std::move(out.Problems);
+        m_Stems = std::move(out.Stems);
+        m_StemKeys = std::move(out.Keys);
+        m_MixKey = std::move(out.MixKey);
+        m_Extras = std::move(out.Extras);
+        m_LengthFrames = out.LengthFrames;
+        m_MixVolumeDb = out.VolumeDb;
+        m_SongGainDb = out.SongGainDb;
+        m_StemTempo = out.Tempo;
+        SetMasterDb(m_Song.VolumeDb);
+        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())), m_Extras);
+        if (otherTempo)
+            m_Player.Seek(BeatsToFrames(beat));
         return true;
     }
 
@@ -1592,19 +1730,20 @@ namespace NoxStudio
         return static_cast<uint64_t>(std::llround(std::max(0.0, seconds) * m_Player.SampleRate()));
     }
 
-    double StudioSession::FramesToBeats(uint64_t frames) const { return FramesToSeconds(frames) * m_Song.Tempo / 60.0; }
+    double StudioSession::FramesToBeats(uint64_t frames) const { return FramesToSeconds(frames) * PlayTempo() / 60.0; }
 
-    uint64_t StudioSession::BeatsToFrames(double beats) const { return SecondsToFrames(m_Song.BeatsToSeconds(beats)); }
+    uint64_t StudioSession::BeatsToFrames(double beats) const { return SecondsToFrames(beats * 60.0 / PlayTempo()); }
 
     double StudioSession::LoopBeats() const
     {
-        const double beats = m_Song.LengthBeats();
-        return beats <= 0.0 ? 4.0 : std::ceil(beats / 4.0 - 1e-6) * 4.0;
+        if (m_Song.LoopBeats > 0.0)
+            return m_Song.LoopBeats;
+        return std::max(1.0, std::ceil(m_Song.LengthBeats() / m_Song.BeatsPerBar - 1e-6)) * m_Song.BeatsPerBar;
     }
 
     bool StudioSession::ExportWav(const std::filesystem::path& path, std::string& outError, float* outPeak)
     {
-        if (StemsOutOfDate())
+        if (StemsOutOfDate() || MixOutOfDate())
             RenderStems();
         std::vector<float> mix(static_cast<size_t>(m_LengthFrames) * 2, 0.0f);
         constexpr uint32_t kBlock = 4096;

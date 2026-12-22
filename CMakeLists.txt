@@ -67,6 +67,8 @@ add_library(NoxStudioCore STATIC
     src/Studio/StudioPlayer.cpp
     src/Studio/StudioSession.h
     src/Studio/StudioSession.cpp
+    src/Studio/StudioDocument.h
+    src/Studio/StudioDocument.cpp
     src/Studio/StudioInstruments.h
     src/Studio/StudioInstruments.cpp
 )

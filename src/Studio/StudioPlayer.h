@@ -17,6 +17,14 @@ namespace NoxStudio
         uint64_t Frames() const { return Interleaved.size() / 2; }
     };
 
+    // What a song's mix has beyond faders and pans (NoxAudio's MixTracks): changed only by a new render.
+    struct MixExtras
+    {
+        std::vector<std::shared_ptr<const std::vector<float>>> Envelopes; // per track: its Fade and ducking, a gain per frame (nullptr: none)
+        std::shared_ptr<const Stem> Rest; // what the finished song has besides its tracks: reverb and delay sends, Master, the limiter
+        float SongGain = 1.0f;            // what the song's Loudness turns the tracks up by
+    };
+
     // How one track is mixed right now: written by the UI thread, read by the audio thread (each value on its own).
     struct TrackMix
     {
@@ -59,12 +67,14 @@ namespace NoxStudio
 
         // The stems of the song now playing (index = track), the song's length and the loop's end in frames (the loop runs from 0 to
         // LoopEnd; it is the song rounded up to a whole bar, so it loops in time).
-        void SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames);
+        void SetStems(std::vector<std::shared_ptr<const Stem>> stems, uint64_t lengthFrames, uint64_t loopEndFrames, MixExtras extras = {});
         uint64_t LengthFrames() const { return m_LengthFrames.load(); }
 
         TrackMix& Track(uint32_t index) { return m_Tracks[index % kMaxTracks]; }
         const TrackMix& Track(uint32_t index) const { return m_Tracks[index % kMaxTracks]; }
         std::atomic<float>& MasterGain() { return m_MasterGain; }
+        // Peaks bent (MusicSong::SoftLimit) or, in a song without it, cut at full scale as in a file.
+        void SetSoftLimit(bool on) { m_SoftLimit.store(on); }
 
         void Play();
         void Pause();
@@ -94,6 +104,7 @@ namespace NoxStudio
         struct StemSet
         {
             std::vector<std::shared_ptr<const Stem>> Stems;
+            MixExtras Extras;
         };
         struct Meter
         {
@@ -121,6 +132,7 @@ namespace NoxStudio
         std::atomic<bool> m_Playing{ false };
         std::atomic<bool> m_Loop{ false };
         std::atomic<float> m_MasterGain{ 1.0f };
+        std::atomic<bool> m_SoftLimit{ true };
         std::array<TrackMix, kMaxTracks> m_Tracks;
         std::array<Meter, kMaxTracks> m_TrackMeters;
         Meter m_MasterMeter;

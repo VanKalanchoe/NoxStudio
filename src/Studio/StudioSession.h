@@ -19,8 +19,10 @@ namespace NoxStudio
     inline constexpr float kFaderMaxDb = 12.0f;
 
     // The open song and how it is mixed: the song (NoxAudio::MusicSong, notes and instruments), one rendered stem per track, and the
-    // player that plays them. Gain / Pan / Mute / Solo live on the song's tracks (saved with it) and are copied to the player at once;
-    // a new instrument or tempo renders the stems again.
+    // player that plays them. Gain / Pan / Mute live on the song's tracks (saved with it) and are copied to the player at once;
+    // a new instrument or tempo renders the stems again. The song sounds as NoxAudio's RenderSong renders it (and noxsound, and the
+    // game that plays the file): each track's stem is RenderSong's voices and effects; what only the whole mix gives (sends, Master,
+    // Loudness) is mixed after the stems and played beside them.
     class StudioSession
     {
     public:
@@ -32,12 +34,20 @@ namespace NoxStudio
         static void SetAssetRoot(const std::filesystem::path& root);
         bool LoadDemo(const std::string& name, std::string& outError);
         bool LoadMidi(const std::filesystem::path& path, std::string& outError);
+        // A song from a file (StudioDocument opens and saves them).
+        bool LoadSong(NoxAudio::MusicSong song, const std::string& sourceName, std::string& outError);
         void SetSong(NoxAudio::MusicSong song);
 
         const NoxAudio::MusicSong& Song() const { return m_Song; }
         size_t TrackCount() const { return m_Song.Tracks.size(); }
         const NoxAudio::MusicTrack& Track(size_t index) const { return m_Song.Tracks[index]; }
         std::string SourceName() const { return m_SourceName; } // (the file or demo it came from)
+        void SetName(const std::string& name);
+        // Where the song's file is: the samples are named relative to there from now on.
+        void SetFolder(const std::filesystem::path& folder);
+        // A setting NoxStudio keeps in the song's file ("Studio: { ... }"); empty when it has none, removed when set to that.
+        std::string StudioSetting(const std::string& key) const;
+        void SetStudioSetting(const std::string& key, const std::string& value);
 
         // Mixer settings: heard at once.
         void SetGainDb(size_t track, float gainDb);
@@ -53,6 +63,8 @@ namespace NoxStudio
         bool SetVoices(size_t track, int32_t voices);
         bool SetVoiceMode(size_t track, NoxAudio::VoiceMode mode);
         void SetTempo(double tempo);
+        // The song repeats: exactly LoopBeats long, and what rings on at its end is heard over its start.
+        void SetLoop(bool loop);
 
         // The instruments a track can pick (the built-in ones; drum tracks play the chip kit).
         static std::vector<std::string> InstrumentChoices();
@@ -60,12 +72,14 @@ namespace NoxStudio
 
         // The instrument's dials (StudioInstruments.h) for a track: a value per dial, the instrument's own values when the track gets
         // it. Setting one marks the track's stem out of date (RenderStems renders it again with the new value).
-        const std::vector<float>& DialValues(size_t track) const;
+        std::vector<float> DialValues(size_t track) const;
         void SetDial(size_t track, size_t dial, float value);
         void ResetDials(size_t track);
 
-        // Per-track Effect Nodes chained between Instrument and Mixer on the Graph (EQ / Bass, Filter, Distortion, Bitcrusher, Reverb, Delay, Chorus, Phaser).
-        const std::vector<TrackEffect>& Effects(size_t track) const;
+        // The track's effects between instrument and mixer, in order.
+        const std::vector<NoxAudio::MusicEffect>& Effects(size_t track) const;
+        // The value of each parameter of an effect (EffectInfo::Dials).
+        static std::vector<float> EffectDialValues(const NoxAudio::MusicEffect& effect);
         int AddEffect(size_t track, const std::string& effectType);
         void RemoveEffect(size_t track, size_t effectIndex);
         void SetEffectDial(size_t track, size_t effectIndex, size_t dial, float value);
@@ -74,30 +88,37 @@ namespace NoxStudio
         // Auditions a single note live through the player using the track's current instrument, dials, and effects.
         void PreviewNote(size_t track, int32_t key, float velocity = 0.8f);
 
-        // Loads a .wav / .flac / .ogg / .mp3 / .vag sample clip onto a track and switches that track to the Sampler instrument.
-        // preShiftSemitones plays the clip that many semitones lower/higher before pitching (for notes far below the sample's root).
-        bool LoadSampleForTrack(size_t track, const std::filesystem::path& path, std::string& outError, float preShiftSemitones = 0.0f);
-        uint64_t TrackSampleId(size_t track) const;
-        float TrackSampleLoopStart(size_t track) const;
+        // Puts a .wav / .flac / .ogg / .mp3 / .vag file on a track and switches that track to the Sampler instrument.
+        bool LoadSampleForTrack(size_t track, const std::filesystem::path& path, std::string& outError);
+        // What keeps the track from being heard as it should ("The sample kick.wav is missing"); empty: nothing.
+        std::string TrackProblem(size_t track) const;
 
-        // Renders the stems that are out of date and gives them to the player. Returns the seconds it took.
+        // Renders what is out of date (tracks, then the mix) and gives it to the player. Returns the seconds it took.
         struct RenderJob
         {
             uint64_t Generation = 0;
-            NoxAudio::MusicSong Song;
+            NoxAudio::MusicSong Song; // (as PerformSong returns it)
             std::vector<size_t> DirtyTracks;
-            std::vector<std::vector<float>> Dials;
-            std::vector<std::vector<TrackEffect>> Effects;
-            std::vector<uint64_t> Samples;
-            std::vector<float> SampleLoopStarts;
+            std::vector<std::shared_ptr<const Stem>> Stems; // the ones that are up to date
+            std::vector<std::string> Problems;              // (TrackProblem, of those)
+            std::vector<std::string> Keys;                  // what each track's stem was rendered from
+            std::string MixKey;
+            std::vector<bool> Solo;
             float SampleRate = 48000.0f;
         };
         struct RenderOutput
         {
             uint64_t Generation = 0;
-            std::vector<size_t> Tracks;
-            std::vector<std::shared_ptr<const Stem>> Stems;
+            std::vector<std::shared_ptr<const Stem>> Stems; // (all of them)
+            std::vector<std::string> Problems;              // per track
             std::vector<std::string> Warnings;
+            std::vector<std::string> Keys;
+            std::string MixKey;
+            MixExtras Extras;
+            uint64_t LengthFrames = 0;
+            float VolumeDb = 0.0f; // the master fader's part that is in the mix already
+            float SongGainDb = 0.0f;
+            double Tempo = 120.0;
             double Seconds = 0.0;
         };
         RenderJob PrepareRenderJob(uint64_t generation) const;
@@ -106,20 +127,22 @@ namespace NoxStudio
 
         double RenderStems();
         bool StemsOutOfDate() const;
+        // The tracks are as they should be, but the song has sends, Master effects, a Loudness, fades or ducking, and its mix changed.
+        bool MixOutOfDate() const;
         const std::vector<std::string>& Warnings() const { return m_Warnings; }
 
-        // Time: frames at the player's rate, seconds, beats and bars (4/4).
+        // Time: frames at the player's rate, seconds, beats.
         uint64_t LengthFrames() const { return m_LengthFrames; }
         double FramesToSeconds(uint64_t frames) const;
         uint64_t SecondsToFrames(double seconds) const;
         double FramesToBeats(uint64_t frames) const;
         uint64_t BeatsToFrames(double beats) const;
         double SongBeats() const { return m_Song.LengthBeats(); }
-        double LoopBeats() const; // the song rounded up to a whole bar
+        double LoopBeats() const; // where the song loops: its own length, or its notes' end up to a whole bar
 
-        // The master fader (dB, -60 .. +12): heard at once, and in Export WAV.
+        // The master fader (dB, -80 .. +12): heard at once, and in the exports.
         void SetMasterDb(float db);
-        float MasterDb() const { return m_MasterDb; }
+        float MasterDb() const { return m_Song.VolumeDb; }
 
         // ---- Editing ----
         // A track's notes, replaced (the Piano Roll's edits): sorted by start, keys 0..127, lengths of at least 1/64 beat, start at 0 or
@@ -145,6 +168,8 @@ namespace NoxStudio
         bool Redo();
         // Bumped when the song's content changed by an edit, undo or redo (views draw again); TracksRevision when tracks were added or
         // removed (the window builds its mixer strips and graph again).
+        // Bumped by every change of the song, also a fader being dragged.
+        uint64_t ContentRevision() const { return m_ContentRevision; }
         uint64_t EditRevision() const { return m_EditRevision; }
         uint64_t TracksRevision() const { return m_TracksRevision; }
 
@@ -153,41 +178,40 @@ namespace NoxStudio
         bool ExportMidi(const std::filesystem::path& path, std::string& outError);
 
     private:
-        struct Snapshot
-        {
-            NoxAudio::MusicSong Song;
-            std::vector<std::vector<float>> Dials;
-            std::vector<std::vector<TrackEffect>> Effects;
-            std::vector<uint64_t> Samples;
-            float MasterDb = 0.0f;
-        };
         struct Step
         {
             std::string What;
-            Snapshot State; // (undo: the song before the step; redo: after it)
+            NoxAudio::MusicSong State; // (undo: the song before the step; redo: after it)
         };
-        Snapshot Capture() const;
-        void Restore(const Snapshot& state);
+        void Restore(const NoxAudio::MusicSong& state);
+        double PlayTempo() const { return m_StemTempo > 0.0 ? m_StemTempo : m_Song.Tempo; } // (of what is heard now)
+        void Touch() { ++m_ContentRevision; }
         bool HasUncommittedChange() const;
-        void ResizeTracks();
         void ApplyMix(size_t track);
         void ApplyAllMix();
-        void DefaultDials(size_t track);
+        void SetEffectParameter(size_t track, size_t effectIndex, const std::string& name, float value);
+        const std::vector<std::string>& CurrentKeys() const;
+        std::string CurrentMixKey() const;
 
         StudioPlayer& m_Player;
         NoxAudio::MusicSong m_Song;
         std::string m_SourceName;
         std::vector<std::shared_ptr<const Stem>> m_Stems;
-        std::vector<bool> m_StemDirty;
-        std::vector<std::vector<float>> m_Dials; // (per track)
-        std::vector<std::vector<TrackEffect>> m_Effects; // (per track)
-        std::vector<uint64_t> m_Samples; // (per track AudioClipId for Sampler)
-        std::vector<float> m_SampleLoopStarts; // (per track loop start in seconds)
-        uint64_t m_NextSampleId = 1000;
+        std::vector<std::string> m_StemKeys; // what m_Stems were rendered from (StudioSession.cpp, TrackKey)
+        std::string m_MixKey;
+        MixExtras m_Extras;
+        std::vector<std::string> m_Problems;
         std::vector<std::string> m_Warnings;
         uint64_t m_LengthFrames = 0;
-        float m_MasterDb = 0.0f;
-        Snapshot m_Committed; // (the song at the last Commit)
+        float m_MixVolumeDb = 0.0f; // (RenderOutput::VolumeDb)
+        float m_SongGainDb = 0.0f;
+        double m_StemTempo = 0.0;
+        NoxAudio::MusicSong m_Committed; // (the song at the last Commit)
+        uint64_t m_ContentRevision = 1;
+        mutable uint64_t m_KeysRevision = 0;
+        mutable std::vector<std::string> m_Keys;
+        mutable uint64_t m_ChangeRevision = 0;
+        mutable bool m_Changed = false;
         std::vector<Step> m_Undo;
         std::vector<Step> m_Redo;
         uint64_t m_EditRevision = 1;
