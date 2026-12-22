@@ -4,8 +4,8 @@ A small music studio built on NoxUI (its window and controls) and NoxAudio (its 
 song, shows it as a graph of nodes, plays it with NoxAudio's built-in instruments and mixes its tracks. The window follows the
 plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
 
-- **Menu**: File (New Song Ctrl+N; Open MIDI... Ctrl+O, or drop a `.mid` file on the window; Open Demo: Korobeiniki, Ode to Joy, Nox Chip Groove,
-  Nox Boot; Export WAV... Ctrl+E; Export MIDI...; Quit), Edit (Undo / Redo with the step's name, Ctrl+Z / Ctrl+Y or
+- **Menu**: File (New Song Ctrl+N; Open Ctrl+O: a song `.nsong` or a MIDI file, or drop one on the window; Open Recent; Open Demo; Save Ctrl+S;
+  Save As Ctrl+Shift+S; Load Sample; Export for Game Ctrl+Shift+E; Export WAV Ctrl+E; Export MIDI; Quit), Edit (Undo / Redo with the step's name, Ctrl+Z / Ctrl+Y or
   Ctrl+Shift+Z; Select All Notes Ctrl+A; Delete Notes Delete; shortcuts go by the letter printed on the key, so Ctrl+Z is the
   key labelled Z on QWERTZ and AZERTY keyboards too), Song (Add Track > an instrument; Delete Track), Playback (Play / Pause Space, Stop, Go to Start Home, Loop), View (Fit
   Graph F, Piano Roll, Instrument Dials).
@@ -19,9 +19,6 @@ plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
   and a reset button. A dial change renders that track again when you let go.
 - **Instruments** (bottom left): the built-in instruments, how each makes sound, its nodes and dials; click a row to play the
   track you selected with it.
-- **Mixer / Export for Nox Engine** (bottom right, two tabs): a strip per track and the master (meter, dB fader -80 .. +12 dB, the
-  bottom silent: drag, Shift finer, Ctrl+click 0 dB; the dB field: click to type; pan -1 .. 1; M mute, S solo), and the exports: WAV and MIDI work, the
-  engine's `.naudiograph`, `.nmixer`, `.ogg` and `.nsong` are planned.
 - The borders between the graph, its panel and the bottom row can be dragged.
 - **Undo / Redo** (as Unreal's transactions: one step per finished change -- a drag let go, a click, a typed value): notes,
   dials, instrument, Voices, Mode, tempo, gain, pan, mute, added and deleted tracks; up to 200 steps. Solo is not undone (it is how you listen).
@@ -46,7 +43,24 @@ An edit reaches the song when the mouse is let go; the track renders again (a fe
 
 Not built yet (the plan's next steps): a Step Sequencer and a Drum Kit node with dials (NoxAudio's Mixer node got
 its Volume (dB), Mute and Solo per input in NoxAudio `2004bc7`; its Note Clip / Instrument nodes and the Notes wire, polyphony,
-in `be09025`), presets and the flute drawing, saving a NoxStudio song file, the engine exports.
+in `be09025`), presets and the flute drawing, own instruments, the engine's `.naudiograph` and `.nmixer` exports.
+
+### Song files
+
+A song is a `.nsong` file: NoxAudio's text format, the same file `noxsound` builds and the games' music is written in. It holds the
+notes, tempo, instruments with their dials, effects (dials, bypass), samples (their path from the song's folder), volume, pan, mute,
+voices, layers, loop, swing and sends. Solo is not in it: it is how you listen.
+
+- The title shows `*` while something is not saved. New Song, Open, a demo and closing the window ask *Save changes?* first.
+- Saving writes a new file, reads it back, then puts it in the old one's place; the old one is kept beside it as `.nsong.bak`. A file
+  that cannot be read is never replaced. The first save goes to `Documents\NoxStudio\Songs`, later ones to the folder used last.
+- **Songs written by hand**: comments, Patterns, Chords and the tracks you did not edit stay as they were written. A track whose
+  notes you changed is written as single notes; NoxStudio names these tracks before it saves.
+- An instrument or key NoxStudio does not know stays in the file. A sample that is not found is shown on the track and stays in the file.
+- **Autosave**: once a minute a song with changes is copied to `%APPDATA%\NoxStudio\Autosave`. After a crash the next start asks to
+  recover it. The song's own file is not touched by this.
+- **Export for Game** writes the sound file the game plays beside the song (`Night.flac`, a layer as `Night.combat.flac`), byte for
+  byte what `noxsound build` writes. FLAC or WAV is remembered for each song.
 
 ## How it plays
 
@@ -70,21 +84,23 @@ stems equal NoxAudio's own render of the whole song (to within 0.0001 per sample
    compiler).
 4. Open `build\NoxStudio.slnx`, pick **NoxStudio** as the start-up project, build and run. `NoxStudioTests` runs the tests.
 
-Command line: `NoxStudio [--vulkan | --d3d12] [--vsync-off] [song.mid]` (D3D12 by default on Windows).
+Command line: `NoxStudio [--vulkan | --d3d12] [--vsync-off] [--data <folder>] [song.nsong | song.mid]` (D3D12 by default on Windows; `--data`: the settings and
+autosaves there instead of `%APPDATA%\NoxStudio`).
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `src/main.cpp` | Window (SDL3), GPU (NoxRHI + NoxUI's backend), audio device, file dialogs, drag and drop |
-| `src/App/StudioWindow.*` | The window's UI: menu, the graph card and its panel, Instruments, Mixer / Export, status line |
+| `src/App/StudioWindow.*` | The window's UI: menu, the graph card and its panel, Instruments, the questions before a song is lost, status line |
 | `src/App/StudioGraph.*` | The song's graph: nodes, wires, dials, the Mixer node's sliders; pan, zoom, select |
 | `src/App/StudioPianoRoll.*` | The Piano Roll: note editing, grid, velocity lane, view |
 | `src/App/StudioPanels.*` | The mixer's vertical dB fader |
 | `src/Studio/StudioPlayer.*` | Audio device (miniaudio), stems, gain / pan / mute / solo, loop, meters |
 | `src/Studio/StudioSession.*` | The song, its mixer settings and dials, editing (notes, tracks), undo / redo, rendering the stems, export |
-| `src/Studio/StudioInstruments.*` | The built-in instruments' list, their dials (node, pin, range) and building them with the dials set |
-| `tests/StudioTests.cpp` | The player and session without a window or a device |
+| `src/Studio/StudioDocument.*` | The song's file: open, save, recent songs, autosave and recovery, Export for Game |
+| `src/Studio/StudioInstruments.*` | NoxAudio's instruments, effects and their dials as the window shows them |
+| `tests/` | The player, session and song files without a window or a device; `NoxStudioTests --songs <folder>` checks a folder's songs |
 | `assets/` | Theme (`NoxStudio.nstyle`, Ayu Mirage), Inter fonts, Lucide icons |
 | `vendors/NoxUI`, `vendors/NoxAudio` | The libraries (git submodules) |
 
