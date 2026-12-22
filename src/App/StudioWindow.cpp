@@ -100,6 +100,12 @@ namespace NoxStudio
             return item;
         }
 
+        std::string PathText(const std::filesystem::path& path)
+        {
+            const std::u8string text = path.u8string();
+            return std::string(text.begin(), text.end());
+        }
+
         std::string TimeText(double seconds)
         {
             seconds = std::max(0.0, seconds);
@@ -109,11 +115,11 @@ namespace NoxStudio
             return text;
         }
 
-        std::string BarText(double beats)
+        std::string BarText(double beats, double beatsPerBar)
         {
             beats = std::max(0.0, beats);
             char text[32];
-            std::snprintf(text, sizeof(text), "%d.%d", static_cast<int>(beats / 4.0) + 1, static_cast<int>(std::fmod(beats, 4.0)) + 1);
+            std::snprintf(text, sizeof(text), "%d.%d", static_cast<int>(beats / beatsPerBar) + 1, static_cast<int>(std::fmod(beats, beatsPerBar)) + 1);
             return text;
         }
 
@@ -129,6 +135,7 @@ namespace NoxStudio
                 PaddingFromStyle = true;
                 WidthMode = UISizeMode::Fill;
                 HeightMode = UISizeMode::Auto;
+                HitTestMode = NoxUI::UIHitTestMode::Self; // (its texts let the mouse through: without this no click arrived)
             }
             bool OnPointerDown(const NoxUI::UIPointerEvent& e) override
             {
@@ -184,8 +191,8 @@ namespace NoxStudio
         floor(Shown.RmsRight);
     }
 
-    StudioWindow::StudioWindow(NoxUI::UIContext& context, StudioSession& session, StudioPlayer& player, StudioWindowHost host)
-        : m_Context(context), m_Session(session), m_Player(player), m_Host(std::move(host))
+    StudioWindow::StudioWindow(NoxUI::UIContext& context, StudioSession& session, StudioPlayer& player, StudioDocument& document, StudioWindowHost host)
+        : m_Context(context), m_Session(session), m_Player(player), m_Document(document), m_Host(std::move(host))
     {
         m_Root = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
         m_Root->StyleClass = "StudioRoot";
@@ -252,6 +259,19 @@ namespace NoxStudio
         m_Graph->OnEffectRemoved = [this](size_t track, size_t effectIndex)
         {
             RemoveEffect(track, effectIndex);
+        };
+
+        m_Graph->OnEffectBypassed = [this](size_t track, size_t effectIndex)
+        {
+            m_Context.Defer([this, track, effectIndex]()
+            {
+                if (track >= m_Session.TrackCount() || effectIndex >= m_Session.Effects(track).size())
+                    return;
+                const NoxAudio::MusicEffect& effect = m_Session.Effects(track)[effectIndex];
+                const std::string what = (effect.Bypass ? "Bypass " : "Turn On ") + EffectName(effect);
+                Commit(what);
+                RenderChanged(TrackLabel(track) + ": " + EffectName(effect) + (effect.Bypass ? " bypassed" : " on"));
+            });
         };
 
         m_PianoRoll = MakeUI<PianoRollView>(m_Session, m_Player);
@@ -370,7 +390,8 @@ namespace NoxStudio
             m_RenderWorker->Busy = true;
         }
         m_RenderWorker->Cv.notify_one();
-        SetStatus(what + " (rendering audio...)");
+        if (!what.empty())
+            SetStatus(what + " (rendering)");
         m_Context.RequestRedraw();
     }
 
@@ -398,18 +419,21 @@ namespace NoxStudio
         if (m_PendingSongSummary)
         {
             char text[256];
-            std::snprintf(text, sizeof(text), "%s: %zu tracks, %s (rendered in %.2f s)", m_PendingRenderWhat.c_str(),
-                          m_Session.TrackCount(), TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames())).c_str(), renderSeconds);
+            std::snprintf(text, sizeof(text), "%s: %zu track%s, %s (rendered in %.2f s)", m_PendingRenderWhat.c_str(),
+                          m_Session.TrackCount(), m_Session.TrackCount() == 1 ? "" : "s", TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames())).c_str(), renderSeconds);
             std::string status = text;
             for (const std::string& warning : m_Session.Warnings())
                 status += " \xC2\xB7 " + warning;
             SetStatus(status, false);
         }
-        else
+        else if (!m_PendingRenderWhat.empty())
         {
             char text[48];
             std::snprintf(text, sizeof(text), " (rendered in %.2f s)", renderSeconds);
-            SetStatus(m_PendingRenderWhat + text);
+            std::string status = m_PendingRenderWhat + text;
+            for (const std::string& warning : m_Session.Warnings())
+                status += " \xC2\xB7 " + warning;
+            SetStatus(status);
         }
         if (m_PlayWhenReady)
         {
@@ -441,15 +465,30 @@ namespace NoxStudio
             newSong.OnTrigger = [this]() { NewSong(); };
             items.push_back(newSong);
 
-            NoxUI::UIMenuItem openMidi = MenuItem("Open MIDI...", "Ctrl+O");
-            openMidi.OnTrigger = [this]() { if (m_Host.ShowOpenMidi) m_Host.ShowOpenMidi(); };
-            items.push_back(openMidi);
+            NoxUI::UIMenuItem sep;
+            sep.IsSeparator = true;
 
-            NoxUI::UIMenuItem loadSample = MenuItem("Load Sample (.wav/.flac/.mp3/.vag)...");
-            loadSample.Enabled = m_Session.TrackCount() > 0;
-            loadSample.Tooltip = "Load an audio sample onto the selected track to play it across the Piano Roll";
-            loadSample.OnTrigger = [this]() { if (m_Host.ShowLoadSample) m_Host.ShowLoadSample(); };
-            items.push_back(loadSample);
+            NoxUI::UIMenuItem open = MenuItem("Open", "Ctrl+O");
+            open.Tooltip = "Open a song (.nsong) or a MIDI file (.mid)";
+            open.OnTrigger = [this]() { if (m_Host.ShowOpen) m_Host.ShowOpen(); };
+            items.push_back(open);
+
+            NoxUI::UIMenuItem recent = MenuItem("Open Recent");
+            const std::vector<std::filesystem::path> songs = m_Document.Recent();
+            for (const std::filesystem::path& path : songs)
+            {
+                NoxUI::UIMenuItem song = MenuItem(PathText(path.filename()));
+                song.Tooltip = PathText(path);
+                song.OnTrigger = [this, path]() { OpenFile(path); };
+                recent.SubItems.push_back(song);
+            }
+            if (!songs.empty())
+            {
+                recent.SubItems.push_back(sep);
+                recent.SubItems.push_back(MenuItem("Clear List", {}, [this]() { m_Document.ClearRecent(); }));
+            }
+            recent.Enabled = !songs.empty();
+            items.push_back(recent);
 
             NoxUI::UIMenuItem demos = MenuItem("Open Demo");
             for (const std::string& name : StudioSession::DemoNames())
@@ -460,16 +499,31 @@ namespace NoxStudio
             }
             items.push_back(demos);
 
-            NoxUI::UIMenuItem sep;
-            sep.IsSeparator = true;
             items.push_back(sep);
+            items.push_back(MenuItem("Save", "Ctrl+S", [this]() { Save(); }));
+            items.push_back(MenuItem("Save As", "Ctrl+Shift+S", [this]() { SaveAs(); }));
 
-            NoxUI::UIMenuItem exportWav = MenuItem("Export WAV...", "Ctrl+E");
+            items.push_back(sep);
+            NoxUI::UIMenuItem loadSample = MenuItem("Load Sample");
+            loadSample.Enabled = m_Session.TrackCount() > 0;
+            loadSample.Tooltip = "Play a .wav, .flac, .ogg, .mp3 or .vag file on the selected track, across the Piano Roll";
+            loadSample.OnTrigger = [this]() { if (m_Host.ShowLoadSample) m_Host.ShowLoadSample(); };
+            items.push_back(loadSample);
+
+            items.push_back(sep);
+            NoxUI::UIMenuItem exportGame = MenuItem("Export for Game", "Ctrl+Shift+E");
+            exportGame.Enabled = m_Session.TrackCount() > 0 && !IsExporting();
+            exportGame.Tooltip = "Write the sound file a game plays beside the song: with its loop, layers and loudness";
+            exportGame.OnTrigger = [this]() { ExportForGame(); };
+            items.push_back(exportGame);
+
+            NoxUI::UIMenuItem exportWav = MenuItem("Export WAV", "Ctrl+E");
+            exportWav.Tooltip = "Write what you hear now (with Solo) to a WAV file";
             exportWav.Enabled = m_Session.TrackCount() > 0;
             exportWav.OnTrigger = [this]() { if (m_Host.ShowExportWav) m_Host.ShowExportWav(); };
             items.push_back(exportWav);
 
-            NoxUI::UIMenuItem exportMidi = MenuItem("Export MIDI...");
+            NoxUI::UIMenuItem exportMidi = MenuItem("Export MIDI");
             exportMidi.Enabled = m_Session.TrackCount() > 0;
             exportMidi.OnTrigger = [this]() { if (m_Host.ShowExportMidi) m_Host.ShowExportMidi(); };
             items.push_back(exportMidi);
@@ -560,7 +614,7 @@ namespace NoxStudio
 
             NoxUI::UIMenuItem loop = MenuItem("Loop");
             loop.Checked = m_Player.IsLooping();
-            loop.OnTrigger = [this]() { m_Player.SetLoop(!m_Player.IsLooping()); };
+            loop.OnTrigger = [this]() { ToggleLoop(); };
             items.push_back(loop);
             return items;
         });
@@ -591,9 +645,7 @@ namespace NoxStudio
             NoxUI::UILabel* raw = songTitle.get();
             NoxUI::AppendSync(*songTitle, [this, raw]()
             {
-                std::string name = m_Session.Song().Name.empty() ? m_Session.SourceName() : m_Session.Song().Name;
-                if (name.empty())
-                    name = "NoxStudio";
+                std::string name = m_Document.Title();
                 if (raw->Text != name)
                     raw->Text = std::move(name);
             });
@@ -620,7 +672,7 @@ namespace NoxStudio
             });
         }
         auto stop = ToolButton("Stop", "lucide:square", "Stop and return to start", true, [this]() { m_Player.Stop(); });
-        auto loop = ToolButton("Loop", "lucide:repeat", "Loop playback", true, [this]() { m_Player.SetLoop(!m_Player.IsLooping()); });
+        auto loop = ToolButton("Loop", "lucide:repeat", "Loop the song: what rings on at its end is heard over its start (saved with the song)", true, [this]() { ToggleLoop(); });
         SyncVariant(loop, [this]() { return m_Player.IsLooping() ? "on" : ""; });
         bar->AddChild(Group("ToolGroup", { start, play, stop, loop }));
 
@@ -637,7 +689,7 @@ namespace NoxStudio
                 std::string t = TimeText(m_Session.FramesToSeconds(pos)) + " / " + TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames()));
                 if (timeRaw->Text != t)
                     timeRaw->Text = std::move(t);
-                std::string b = "Bar " + BarText(m_Session.FramesToBeats(pos));
+                std::string b = "Bar " + BarText(m_Session.FramesToBeats(pos), m_Session.Song().BeatsPerBar);
                 if (barRaw->Text != b)
                     barRaw->Text = std::move(b);
             });
@@ -661,11 +713,9 @@ namespace NoxStudio
                 return;
             m_Session.SetTempo(bpm);
             m_Session.Commit("Change Tempo");
-            const double seconds = m_Session.RenderStems();
-            ++m_SongRevision;
-            char text[96];
-            std::snprintf(text, sizeof(text), "Tempo %.0f BPM (rendered in %.2f s)", m_Session.Song().Tempo, seconds);
-            SetStatus(text);
+            char text[48];
+            std::snprintf(text, sizeof(text), "Tempo %.0f BPM", m_Session.Song().Tempo);
+            RenderChanged(text);
         };
         {
             NoxUI::UIDragScalar* raw = tempo.get();
@@ -766,7 +816,7 @@ namespace NoxStudio
             col->AddChild(Text(fx.Name, "StudioTrackName"));
             std::string dialList;
             for (const InstrumentDial& d : fx.Dials)
-                dialList += (dialList.empty() ? "" : ", ") + d.Short;
+                dialList += (dialList.empty() ? "" : ", ") + d.Label;
             col->AddChild(Text(dialList, "StudioTrackSub"));
             item->AddChild(col);
             list->AddChild(item);
@@ -848,7 +898,7 @@ namespace NoxStudio
         auto grid = MakeUI<NoxUI::UIDropdown>(&m_Context, names, selected, [this](int choice)
         {
             if (choice >= 0 && static_cast<size_t>(choice) < kGrids.size())
-                m_PianoRoll->GridBeats = kGrids[static_cast<size_t>(choice)].second;
+                m_PianoRoll->GridBeats = choice == 0 ? m_Session.Song().BeatsPerBar : kGrids[static_cast<size_t>(choice)].second;
             m_Context.RequestRedraw();
         });
         grid->StyleVariant = "inset";
@@ -948,7 +998,7 @@ namespace NoxStudio
         {
             if (track >= m_Session.TrackCount() || effectIndex >= m_Session.Effects(track).size())
                 return;
-            const std::string name = m_Session.Effects(track)[effectIndex].Type;
+            const std::string name = EffectName(m_Session.Effects(track)[effectIndex]);
             m_Session.RemoveEffect(track, effectIndex);
             m_Session.Commit("Remove " + name);
             m_Graph->Rebuild(false);
@@ -980,13 +1030,290 @@ namespace NoxStudio
 
     void StudioWindow::NewSong()
     {
-        m_Context.Defer([this]()
+        IfSaved("a new song starts", [this]()
         {
             m_Player.Stop();
-            m_Session.NewSong();
-            SongChanged("New Song", m_Session.RenderStems());
-            SetStatus("New Song: drag/click Instruments & Effects on the left, adjust dials on nodes, click Piano Roll keys to play!");
+            m_Document.New();
+            SongChanged("New Song", 0.0, true);
         });
+    }
+
+    // ---- The song's file --------------------------------------------------------------------------------------------------
+
+    void StudioWindow::Ask(std::string title, std::vector<std::string> lines, std::vector<NoxUI::UIModal::Button> buttons, const Ref<NoxUI::UIElement>& extra)
+    {
+        auto content = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 8.0f);
+        content->HeightMode = UISizeMode::Auto;
+        for (const std::string& line : lines)
+        {
+            auto label = MakeUI<NoxUI::UILabel>(line, 16.0f);
+            label->WordWrap = true;
+            label->WidthMode = UISizeMode::Fill;
+            content->AddChild(label);
+        }
+        if (extra)
+            content->AddChild(extra);
+        m_Asking = true;
+        m_Accept = {};
+        for (NoxUI::UIModal::Button& button : buttons)
+        {
+            button.OnClick = [this, action = std::move(button.OnClick)]()
+            {
+                m_Asking = false;
+                m_Accept = {};
+                if (action)
+                    m_Context.Defer(action);
+                m_Context.RequestRedraw();
+            };
+            if (button.Primary)
+                m_Accept = button.OnClick;
+        }
+        NoxUI::UIModal::ShowCustom(m_Context, std::move(title), content, std::move(buttons), 480.0f);
+        m_Context.RequestRedraw();
+    }
+
+    void StudioWindow::IfSaved(const std::string& before, std::function<void()> then)
+    {
+        m_Context.Defer([this, before, then = std::move(then)]()
+        {
+            if (m_Asking)
+                return;
+            if (!m_Document.IsChanged())
+            {
+                then();
+                return;
+            }
+            std::string name = m_Document.Title();
+            name.pop_back(); // (the asterisk)
+            Ask("Save changes?", { "\"" + name + "\" has changes that are not saved. Save them before " + before + "?" },
+                { { "Save", [this, then]() { Save(then); }, true }, { "Don't Save", then }, { "Cancel", {} } });
+        });
+    }
+
+    void StudioWindow::Save(std::function<void()> then)
+    {
+        if (m_Document.Path().empty())
+        {
+            SaveAs(std::move(then));
+            return;
+        }
+        if (m_Document.FileChangedOutside())
+        {
+            m_Context.Defer([this, then = std::move(then)]()
+            {
+                Ask("Replace the file?", { PathText(m_Document.Path().filename()) + " was changed by another program since you opened it. Saving replaces that version (it is kept as " +
+                                           PathText(m_Document.Path().filename()) + ".bak)." },
+                    { { "Replace", [this, then]() { WriteSong(m_Document.Path(), then); }, true, {}, true }, { "Save As", [this, then]() { SaveAs(then); } }, { "Cancel", {} } });
+            });
+            return;
+        }
+        WriteSong(m_Document.Path(), std::move(then));
+    }
+
+    void StudioWindow::SaveAs(std::function<void()> then)
+    {
+        if (!m_Host.ShowSaveSong)
+            return;
+        std::string name = m_Document.Path().empty() ? m_Session.Song().Name : PathText(m_Document.Path().stem());
+        for (char& c : name)
+            if (static_cast<unsigned char>(c) < 32 || std::string("\\/:*?\"<>|").find(c) != std::string::npos)
+                c = '_';
+        const std::string file = (name.empty() ? std::string("Song") : name) + ".nsong";
+        m_Host.ShowSaveSong(m_Document.DialogFolder() / std::filesystem::path(std::u8string(file.begin(), file.end())),
+                            [this, then = std::move(then)](const std::filesystem::path& path) { WriteSong(path, then); });
+    }
+
+    void StudioWindow::WriteSong(const std::filesystem::path& path, std::function<void()> then)
+    {
+        auto write = [this, path, then = std::move(then)]()
+        {
+            std::string error;
+            if (!m_Document.SaveAs(path, error))
+            {
+                SetStatus(error, true);
+                Ask("Not saved", { error }, { { "Close", {} } });
+                return;
+            }
+            ++m_SongRevision;
+            SetStatus("Saved " + PathText(m_Document.Path()));
+            if (then)
+                then();
+        };
+        m_Context.Defer([this, write = std::move(write)]()
+        {
+            const std::vector<std::string> tracks = m_Document.TracksToWriteOut();
+            if (tracks.empty())
+            {
+                write();
+                return;
+            }
+            std::string names;
+            for (const std::string& track : tracks)
+                names += (names.empty() ? "" : ", ") + track;
+            Ask("Write these tracks as notes?",
+                { "You changed notes of tracks that the file writes with patterns: " + names + ".",
+                  "They are saved as single notes: their pattern lines (Play) go. The Patterns, the other tracks and the comments stay as they are. "
+                  "The file as it was is kept beside it (.bak)." },
+                { { "Save", write, true }, { "Cancel", {} } });
+        });
+    }
+
+    void StudioWindow::RequestQuit()
+    {
+        if (m_Asking)
+            return;
+        IfSaved("Nox Studio closes", [this]()
+        {
+            m_Document.DiscardAutosave();
+            if (m_Host.Quit)
+                m_Host.Quit();
+        });
+    }
+
+    void StudioWindow::OfferRecovery()
+    {
+        m_Context.Defer([this]()
+        {
+            const std::vector<StudioDocument::Recovery> found = m_Document.Recoveries();
+            if (found.empty() || m_Asking)
+                return;
+            const StudioDocument::Recovery recovery = found.front();
+            const auto age = std::chrono::duration_cast<std::chrono::minutes>(std::filesystem::file_time_type::clock::now() - recovery.Time).count();
+            const std::string when = age < 2 ? "a minute ago" : age < 120 ? std::to_string(age) + " minutes ago"
+                                   : age < 48 * 60 ? std::to_string(age / 60) + " hours ago" : std::to_string(age / (24 * 60)) + " days ago";
+            std::vector<std::string> lines = { "Nox Studio did not close as it should. It kept a copy of your changes to \"" + recovery.Name + "\" from " + when + "." };
+            if (found.size() > 1)
+                lines.push_back(std::to_string(found.size() - 1) + " more " + (found.size() > 2 ? "are" : "is") + " asked about after this one.");
+            Ask("Bring back your changes?", lines,
+                { { "Recover", [this, recovery]()
+                    {
+                        std::string error;
+                        if (!m_Document.Recover(recovery, error))
+                        {
+                            SetStatus("The copy of \"" + recovery.Name + "\" cannot be opened: " + error, true);
+                            return;
+                        }
+                        SongChanged("Recovered " + recovery.Name + " (not saved yet)", 0.0, true);
+                    }, true },
+                  { "Delete Copy", [this, recovery]() { m_Document.Discard(recovery); OfferRecovery(); }, false, {}, true },
+                  { "Later", {} } });
+        });
+    }
+
+    void StudioWindow::ExportForGame()
+    {
+        if (IsExporting())
+            return;
+        if (m_Document.Path().empty())
+        {
+            m_Context.Defer([this]()
+            {
+                Ask("Save the song first", { "The game's sound file is written beside the song, with its name." },
+                    { { "Save As", [this]() { SaveAs([this]() { ExportForGame(); }); }, true }, { "Cancel", {} } });
+            });
+            return;
+        }
+        m_Context.Defer([this]()
+        {
+            if (m_Asking)
+                return;
+            auto row = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 10.0f);
+            row->HeightMode = UISizeMode::Auto;
+            row->AddChild(Text("Format", "StudioRollLabel"));
+            auto choice = std::make_shared<std::string>(m_Document.ExportExtension());
+            auto format = MakeUI<NoxUI::UIDropdown>(&m_Context, std::vector<std::string>{ "FLAC (half the size, no loss)", "WAV" }, *choice == ".wav" ? 1 : 0,
+                                                    [choice](int picked) { *choice = picked == 1 ? ".wav" : ".flac"; });
+            format->StyleVariant = "inset";
+            format->WidthMode = UISizeMode::Fill;
+            format->VAlign = UIAlignment::Center;
+            row->AddChild(format);
+
+            std::string layers;
+            for (const NoxAudio::MusicTrack& track : m_Session.Song().Tracks)
+                if (!track.Layer.empty() && layers.find("\"" + track.Layer + "\"") == std::string::npos)
+                    layers += (layers.empty() ? "" : ", ") + ("\"" + track.Layer + "\"");
+            const std::string name = PathText(m_Document.Path().stem());
+            std::vector<std::string> lines = { "Writes " + name + " as a sound file beside the song, in " + PathText(m_Document.Path().parent_path()) + "." +
+                                               (m_Session.Song().Loop ? " It loops without a seam." : "") };
+            if (!layers.empty())
+                lines.push_back("The layers " + layers + " get a file each: " + name + ".<layer>.");
+            if (m_Document.IsChanged())
+                lines.push_back("The song's changes are saved first.");
+            Ask("Export for Game", lines,
+                { { "Export", [this, choice]()
+                    {
+                        m_Document.SetExportExtension(*choice);
+                        if (m_Document.IsChanged())
+                            Save([this]() { StartExport(); });
+                        else
+                            StartExport();
+                    }, true },
+                  { "Cancel", {} } }, row);
+        });
+    }
+
+    void StudioWindow::StartExport()
+    {
+        if (IsExporting())
+            return;
+        SetStatus("Exporting " + PathText(m_Document.Path().stem()) + m_Document.ExportExtension());
+        m_Export = std::async(std::launch::async, [job = m_Document.PrepareExport()]() { return StudioDocument::RunExport(job); });
+    }
+
+    void StudioWindow::ToggleLoop()
+    {
+        m_Context.Defer([this]()
+        {
+            m_Session.SetLoop(!m_Session.Song().Loop);
+            m_Session.Commit(m_Session.Song().Loop ? "Loop On" : "Loop Off");
+            RenderChanged(m_Session.Song().Loop ? "Loop on" : "Loop off");
+        });
+    }
+
+    void StudioWindow::Tick()
+    {
+        const std::string title = m_Document.Title();
+        if (title != m_Title)
+        {
+            m_Title = title;
+            if (m_Host.SetTitle)
+                m_Host.SetTitle(title + " - NoxStudio");
+            m_Context.RequestRedraw();
+        }
+        if (const bool ok = m_Document.Autosave(); !ok && !m_AutosaveFailed)
+        {
+            m_AutosaveFailed = true;
+            SetStatus("The copy for a crash could not be written: save your song yourself (Ctrl+S)", true);
+        }
+        else if (ok)
+            m_AutosaveFailed = false;
+        // A fader moved in a song whose reverb, Master or Loudness hears it: mixed again beside the playing song.
+        if (m_MixChecked != m_Session.ContentRevision() && !IsRendering())
+        {
+            m_MixChecked = m_Session.ContentRevision();
+            if (m_Session.MixOutOfDate())
+                StartAsyncRender({}, false);
+        }
+        if (m_Export.valid() && m_Export.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            const StudioDocument::ExportResult result = m_Export.get();
+            if (!result.Ok)
+                SetStatus("The export failed: " + result.Error, true);
+            else
+            {
+                std::string names;
+                for (const std::filesystem::path& file : result.Files)
+                    names += (names.empty() ? "" : ", ") + PathText(file.filename());
+                char loudness[32] = "";
+                if (result.LoudnessLufs < 0.0f)
+                    std::snprintf(loudness, sizeof(loudness), ", %.1f LUFS", result.LoudnessLufs);
+                std::string status = "Exported " + names + " to " + PathText(result.Files.front().parent_path()) + loudness + (result.Changed == 0 ? " (nothing had changed)" : "");
+                for (const std::string& warning : result.Warnings)
+                    status += " \xC2\xB7 " + warning;
+                SetStatus(status);
+            }
+            m_Context.RequestRedraw();
+        }
     }
 
     void StudioWindow::Undo()
@@ -1095,7 +1422,7 @@ namespace NoxStudio
             return;
         }
         char text[256];
-        std::snprintf(text, sizeof(text), "%s: %zu tracks, %s (rendered in %.2f s)", what.c_str(), m_Session.TrackCount(),
+        std::snprintf(text, sizeof(text), "%s: %zu track%s, %s (rendered in %.2f s)", what.c_str(), m_Session.TrackCount(), m_Session.TrackCount() == 1 ? "" : "s",
                       TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames())).c_str(), renderSeconds);
         std::string status = text;
         for (const std::string& warning : m_Session.Warnings())
@@ -1105,11 +1432,11 @@ namespace NoxStudio
 
     void StudioWindow::OpenDemo(const std::string& name)
     {
-        m_Context.Defer([this, name]()
+        IfSaved("the demo opens", [this, name]()
         {
             m_PlayWhenReady = false;
             std::string error;
-            if (!m_Session.LoadDemo(name, error))
+            if (!m_Document.OpenDemo(name, error))
             {
                 SetStatus("Could not open \"" + name + "\": " + error, true);
                 return;
@@ -1118,18 +1445,19 @@ namespace NoxStudio
         });
     }
 
-    void StudioWindow::OpenMidi(const std::filesystem::path& path)
+    void StudioWindow::OpenFile(const std::filesystem::path& path)
     {
-        m_Context.Defer([this, path]()
+        IfSaved(PathText(path.filename()) + " opens", [this, path]()
         {
             m_PlayWhenReady = false;
             std::string error;
-            if (!m_Session.LoadMidi(path, error))
+            if (!m_Document.Open(path, error))
             {
-                SetStatus("Could not open " + path.filename().string() + ": " + error, true);
+                SetStatus("Could not open " + PathText(path.filename()) + ": " + error, true);
+                Ask("Could not open " + PathText(path.filename()), { error, "The file was not changed." }, { { "Close", {} } });
                 return;
             }
-            SongChanged(path.filename().string(), 0.0, true);
+            SongChanged(PathText(path.filename()), 0.0, true);
         });
     }
 
@@ -1149,7 +1477,7 @@ namespace NoxStudio
             }
             m_Session.Commit("Load Sample");
             m_Graph->Rebuild(false);
-            RenderChanged(TrackLabel(track) + ": loaded sample " + path.filename().string(), true);
+            RenderChanged(TrackLabel(track) + ": loaded sample " + PathText(path.filename()), true);
         });
     }
 
@@ -1166,7 +1494,7 @@ namespace NoxStudio
             }
             char text[64];
             std::snprintf(text, sizeof(text), " (peak %.1f dBFS%s)", 20.0f * std::log10(std::max(peak, 1e-6f)), peak > 1.0f ? ", clipped" : "");
-            SetStatus("Exported " + path.string() + text, peak > 1.0f);
+            SetStatus("Exported " + PathText(path) + text, peak > 1.0f);
         });
     }
 
@@ -1180,12 +1508,22 @@ namespace NoxStudio
                 SetStatus("Export MIDI failed: " + error, true);
                 return;
             }
-            SetStatus("Exported " + path.string());
+            SetStatus("Exported " + PathText(path));
         });
     }
 
     bool StudioWindow::HandleKey(int uiKey, uint16_t mods)
     {
+        if (m_Asking)
+        {
+            if ((uiKey == static_cast<int>(NoxUI::UIKey::Return) || uiKey == static_cast<int>(NoxUI::UIKey::KeypadEnter)) && m_Accept)
+            {
+                const std::function<void()> accept = m_Accept;
+                m_Context.ClearOverlay();
+                accept();
+            }
+            return true;
+        }
         const bool ctrl = (mods & NoxUI::UIMod::Ctrl) != 0;
         const bool plain = (mods & (NoxUI::UIMod::Ctrl | NoxUI::UIMod::Alt | NoxUI::UIMod::Super)) == 0;
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::Space)) { TogglePlay(); return true; }
@@ -1195,8 +1533,10 @@ namespace NoxStudio
         if (ctrl && !shift && uiKey == static_cast<int>(NoxUI::UIKey::Z)) { Undo(); return true; }
         if (ctrl && (uiKey == static_cast<int>(NoxUI::UIKey::Y) || (shift && uiKey == static_cast<int>(NoxUI::UIKey::Z)))) { Redo(); return true; }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::N)) { NewSong(); return true; }
+        if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::S)) { shift ? SaveAs() : Save(); return true; }
         if (m_PianoRoll && m_PianoRoll->Track() >= 0 && m_PianoRoll->HandleKey(uiKey, mods)) { m_Context.RequestRedraw(); return true; }
-        if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::O) && m_Host.ShowOpenMidi) { m_Host.ShowOpenMidi(); return true; }
+        if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::O) && m_Host.ShowOpen) { m_Host.ShowOpen(); return true; }
+        if (ctrl && shift && uiKey == static_cast<int>(NoxUI::UIKey::E) && m_Session.TrackCount() > 0) { ExportForGame(); return true; }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::E) && m_Host.ShowExportWav && m_Session.TrackCount() > 0) { m_Host.ShowExportWav(); return true; }
         return false;
     }
@@ -1213,7 +1553,7 @@ namespace NoxStudio
         else if (m_Session.StemsOutOfDate() && IsRendering())
         {
             m_PlayWhenReady = true;
-            SetStatus("Playing as soon as render finishes...");
+            SetStatus("Plays as soon as the song is rendered");
         }
         else
             m_Player.Play();

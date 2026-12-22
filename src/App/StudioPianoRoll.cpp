@@ -112,7 +112,7 @@ namespace NoxStudio
         double end = m_Session.LoopBeats();
         for (const NoxAudio::MusicNote& n : m_Notes)
             end = std::max(end, n.Start + n.Length);
-        return std::ceil(end / 4.0) * 4.0 + 16.0;
+        return (std::ceil(end / m_Session.Song().BeatsPerBar) + 4.0) * m_Session.Song().BeatsPerBar;
     }
 
     void PianoRollView::ClampView()
@@ -737,6 +737,7 @@ namespace NoxStudio
         const glm::vec4 playhead = Token(theme, "StudioPlayhead", text);
 
         const double first = m_ScrollBeat, last = BeatAt(b.Max.x);
+        const double beatsPerBar = m_Session.Song().BeatsPerBar;
         const float endX = XOf(m_Session.LoopBeats());
         // A line every grid step (when they are 6 pixels apart or more), every beat, every bar.
         auto gridLines = [&](const NoxUI::UIRect& area)
@@ -745,7 +746,7 @@ namespace NoxStudio
             const bool beats = m_BeatPx >= 6.0f;
             for (double beat = std::floor(first / step) * step; beat <= last; beat += step)
             {
-                const bool bar = std::fmod(beat, 4.0) < 1e-6;
+                const bool bar = std::fmod(beat, beatsPerBar) < 1e-6;
                 const bool whole = std::fmod(beat, 1.0) < 1e-6;
                 if (!bar && !beats)
                     continue;
@@ -839,9 +840,9 @@ namespace NoxStudio
         while (barPx * static_cast<float>(every) < fontSize * 3.0f)
             every *= 2;
         const float rulerText = fontSize * 0.85f;
-        for (int bar = std::max(0, static_cast<int>(first / 4.0)); bar * 4.0 <= last; ++bar)
+        for (int bar = std::max(0, static_cast<int>(first / beatsPerBar)); bar * beatsPerBar <= last; ++bar)
         {
-            const float x = std::round(XOf(bar * 4.0));
+            const float x = std::round(XOf(bar * beatsPerBar));
             d.AddRoundedRect({ x, a.Ruler.Max.y - 6.0f }, { x + 1.0f, a.Ruler.Max.y }, barLine, glm::vec4(0.0f));
             if (bar % every == 0)
                 d.AddText(std::to_string(bar + 1), font, { x + 4.0f, a.Ruler.Min.y + (a.Ruler.Height() - rulerText) * 0.5f - 1.0f }, rulerText,

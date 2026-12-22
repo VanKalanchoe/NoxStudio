@@ -2,7 +2,7 @@
 // system's file dialogs around StudioWindow. Modelled on NoxUI's example examples/UIDemo/main.cpp (the same device, swapchain,
 // render graph and NoxUI backend calls), without the demo's profiling and UI texture cache.
 //
-//   NoxStudio [--vulkan | --d3d12] [--vsync-off] [file.mid]
+//   NoxStudio [--vulkan | --d3d12] [--vsync-off] [--data <folder>] [song.nsong | file.mid]
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -96,6 +96,12 @@ namespace
         return std::filesystem::path(std::u8string(s.begin(), s.end()));
     }
 
+    std::string Utf8Text(const std::filesystem::path& path)
+    {
+        const std::u8string text = path.u8string();
+        return std::string(text.begin(), text.end());
+    }
+
     struct App
     {
         SDL_Window* window = nullptr;
@@ -131,8 +137,11 @@ namespace
 
         NoxStudio::StudioPlayer player;
         std::unique_ptr<NoxStudio::StudioSession> session;
+        std::unique_ptr<NoxStudio::StudioDocument> document;
         std::unique_ptr<NoxStudio::StudioWindow> studio;
         std::string startFile;
+        std::string dataFolder; // (--data: settings and autosaves there, for tests)
+        bool quit = false;      // nothing left to ask
 
         // File dialogs answer on another thread on some systems: their paths wait here for the main thread.
         std::mutex pendingMutex;
@@ -155,6 +164,8 @@ namespace
     };
 
     // The filters live as long as the program (SDL reads them until the dialog answers).
+    const SDL_DialogFileFilter kOpenFilters[] = { { "Songs and MIDI files", "nsong;mid;midi" }, { "Nox songs", "nsong" }, { "MIDI files", "mid;midi" } };
+    const SDL_DialogFileFilter kSongFilters[] = { { "Nox song", "nsong" } };
     const SDL_DialogFileFilter kMidiFilters[] = { { "MIDI files", "mid;midi" } };
     const SDL_DialogFileFilter kWavFilters[] = { { "WAV audio", "wav" } };
 
@@ -186,7 +197,8 @@ namespace
     void ShowOpen(App& app, const SDL_DialogFileFilter* filters, int count, std::function<void(const std::filesystem::path&)> onPath)
     {
         auto* request = new DialogRequest{ &app, std::move(onPath), nullptr };
-        SDL_ShowOpenFileDialog(&OnDialogAnswer, request, app.window, filters, count, nullptr, false);
+        const std::string folder = Utf8Text(app.document->DialogFolder() / ""); // (with the slash at its end: inside it, not the folder itself)
+        SDL_ShowOpenFileDialog(&OnDialogAnswer, request, app.window, filters, count, folder.c_str(), false);
     }
 
     void ShowSave(App& app, const SDL_DialogFileFilter* filters, int count, const char* extension, const std::string& suggestedName,
@@ -258,11 +270,25 @@ namespace
 
         app.session = std::make_unique<NoxStudio::StudioSession>(app.player);
         NoxStudio::StudioSession::SetAssetRoot(ResolveAssetPath("assets"));
+        std::filesystem::path data = Utf8Path(app.dataFolder.c_str());
+        if (data.empty())
+            if (char* folder = SDL_GetPrefPath(nullptr, "NoxStudio"))
+            {
+                data = Utf8Path(folder);
+                SDL_free(folder);
+            }
+        const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
+        app.document = std::make_unique<NoxStudio::StudioDocument>(*app.session, data, (documents ? Utf8Path(documents) : data) / "NoxStudio" / "Songs");
         NoxStudio::StudioWindowHost host;
-        host.ShowOpenMidi = [&app]()
+        host.ShowOpen = [&app]()
         {
-            ShowOpen(app, kMidiFilters, 1, [&app](const std::filesystem::path& path) { app.studio->OpenMidi(path); });
+            ShowOpen(app, kOpenFilters, 3, [&app](const std::filesystem::path& path) { app.studio->OpenFile(path); });
         };
+        host.ShowSaveSong = [&app](const std::filesystem::path& suggested, std::function<void(const std::filesystem::path&)> onPath)
+        {
+            ShowSave(app, kSongFilters, 1, ".nsong", Utf8Text(suggested), std::move(onPath));
+        };
+        host.SetTitle = [&app](const std::string& title) { SDL_SetWindowTitle(app.window, title.c_str()); };
         host.ShowLoadSample = [&app]()
         {
             static const SDL_DialogFileFilter kSampleFilters[] = { { "Audio samples", "wav;flac;ogg;mp3;vag" } };
@@ -278,13 +304,14 @@ namespace
             ShowSave(app, kMidiFilters, 1, ".mid", SuggestedName(*app.session, ".mid"),
                      [&app](const std::filesystem::path& path) { app.studio->ExportMidi(path); });
         };
-        host.Quit = []()
+        host.Quit = [&app]()
         {
+            app.quit = true;
             SDL_Event quit{};
             quit.type = SDL_EVENT_QUIT;
             SDL_PushEvent(&quit);
         };
-        app.studio = std::make_unique<NoxStudio::StudioWindow>(app.uiContext, *app.session, app.player, std::move(host));
+        app.studio = std::make_unique<NoxStudio::StudioWindow>(app.uiContext, *app.session, app.player, *app.document, std::move(host));
         app.uiContext.SetRoot(app.studio->Root());
         stamp("StudioWindow build", t);
 
@@ -293,9 +320,10 @@ namespace
             app.studio->SetStatus("No audio device: " + error + " (File > Export WAV still works)", true);
         stamp("Audio OpenDevice", t);
         if (!app.startFile.empty())
-            app.studio->OpenMidi(Utf8Path(app.startFile.c_str()));
+            app.studio->OpenFile(Utf8Path(app.startFile.c_str()));
         else
             app.studio->OpenDemo("PS1 Boot");
+        app.studio->OfferRecovery();
         app.uiInitialized = true;
     }
 
@@ -306,6 +334,7 @@ namespace
         app.player.CloseDevice(); // (no audio callback reads the stems after this)
         app.uiContext.SetRoot(nullptr);
         app.studio.reset();
+        app.document.reset();
         app.session.reset();
         app.theme.reset();
         NoxUI_ImplNoxRHI_Shutdown();
@@ -340,6 +369,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             app->vsync = false;
         else if (std::strcmp(argv[i], "--profile-startup") == 0)
             app->profileStartup = true;
+        else if (std::strcmp(argv[i], "--data") == 0 && i + 1 < argc)
+            app->dataFolder = argv[++i];
         else if (argv[i][0] != '-')
             app->startFile = argv[i];
     }
@@ -438,11 +469,14 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
 
     switch (event->type)
     {
-    case SDL_EVENT_QUIT:
-        return SDL_APP_SUCCESS;
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        if (event->window.windowID == SDL_GetWindowID(app.window))
+    case SDL_EVENT_QUIT: // (SDL sends it too when the last window closes)
+        if (app.quit || !app.studio)
             return SDL_APP_SUCCESS;
+        app.studio->RequestQuit();
+        break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (event->window.windowID == SDL_GetWindowID(app.window) && app.studio)
+            app.studio->RequestQuit();
         break;
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -458,12 +492,12 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             const std::filesystem::path path = Utf8Path(event->drop.data);
             std::string ext = path.extension().string();
             std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (ext == ".mid" || ext == ".midi")
-                app.studio->OpenMidi(path);
+            if (ext == ".nsong" || ext == ".mid" || ext == ".midi")
+                app.studio->OpenFile(path);
             else if (ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3" || ext == ".vag")
                 app.studio->LoadSample(path);
             else
-                app.studio->SetStatus("Drop a MIDI (.mid) or audio sample (.wav, .flac, .ogg, .mp3, .vag): " + path.filename().string(), true);
+                app.studio->SetStatus("Drop a song (.nsong), a MIDI file (.mid) or an audio sample (.wav, .flac, .ogg, .mp3, .vag): " + Utf8Text(path.filename()), true);
         }
         break;
     case SDL_EVENT_KEY_DOWN:
@@ -487,6 +521,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     try
     {
         app.RunPosted();
+        if (app.studio)
+            app.studio->Tick();
 
         const auto now = std::chrono::steady_clock::now();
         const float dt = std::clamp(std::chrono::duration<float>(now - app.lastFrame).count(), 0.0001f, 0.1f);
@@ -523,7 +559,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         // The UI first: an idle frame (nothing changed, the draw list as it was) needs no GPU work at all -- the window keeps showing
         // the last picture. Playing, the playhead and meters change every frame.
         NoxUI_ImplSDL3_NewFrame(app.uiContext, nullptr);
-        if (app.studio && app.studio->IsRendering())
+        if (app.studio && (app.studio->IsRendering() || app.studio->IsExporting()))
             app.uiContext.RequestRedraw();
         app.uiContext.UpdateAndRender(app.drawList, { static_cast<float>(extent.width), static_cast<float>(extent.height) }, dt);
         if (app.uiContext.WasLastFrameSkipped() && !app.drawNext)

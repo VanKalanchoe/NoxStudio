@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "Studio/StudioDocument.h"
 #include "Studio/StudioPlayer.h"
 #include "Studio/StudioSession.h"
 
@@ -23,7 +25,10 @@ namespace NoxStudio
 
     struct StudioWindowHost
     {
-        std::function<void()> ShowOpenMidi;
+        std::function<void()> ShowOpen; // a song or a MIDI file (-> OpenFile)
+        // Where to save the song; `suggested` is the whole path the dialog starts with.
+        std::function<void(const std::filesystem::path& suggested, std::function<void(const std::filesystem::path&)> onPath)> ShowSaveSong;
+        std::function<void(const std::string&)> SetTitle; // the window's
         std::function<void()> ShowLoadSample;
         std::function<void()> ShowExportWav;
         std::function<void()> ShowExportMidi;
@@ -31,7 +36,7 @@ namespace NoxStudio
     };
 
     // NoxStudio's single-panel modular music workstation:
-    //   - Menu bar: File (New, Open MIDI, Demos, Export WAV/MIDI, Quit), Edit, Song, Playback, View.
+    //   - Menu bar: File (New, Open, Open Recent, Save, Save As, demos, exports, Quit), Edit, Song, Playback, View.
     //   - 1 sleek unified panel:
     //       * Top bar: song title, transport, time/bar, tempo, Fit, Master meter & volume.
     //       * Left Node Palette: draggable/clickable Effects & Instruments to drop into the graph canvas.
@@ -40,13 +45,23 @@ namespace NoxStudio
     class StudioWindow
     {
     public:
-        StudioWindow(NoxUI::UIContext& context, StudioSession& session, StudioPlayer& player, StudioWindowHost host);
+        StudioWindow(NoxUI::UIContext& context, StudioSession& session, StudioPlayer& player, StudioDocument& document, StudioWindowHost host);
         ~StudioWindow();
 
         NoxUI::Ref<NoxUI::UIElement> Root() const { return m_Root; }
 
         void OpenDemo(const std::string& name);
-        void OpenMidi(const std::filesystem::path& path);
+        // A song or a MIDI file. This, a demo, a new song and quitting ask first when the open song has changes.
+        void OpenFile(const std::filesystem::path& path);
+        // `then` runs when the song is saved (not when the user cancels or it fails).
+        void Save(std::function<void()> then = {});
+        void SaveAs(std::function<void()> then = {});
+        void ExportForGame();
+        void RequestQuit();
+        // At the start: the songs a crash left behind.
+        void OfferRecovery();
+        // Once per frame, also while the window is minimized: the autosave, the mix after a change, exports that are done, the title.
+        void Tick();
         void LoadSample(const std::filesystem::path& path);
         void ExportWav(const std::filesystem::path& path);
         void ExportMidi(const std::filesystem::path& path);
@@ -67,6 +82,7 @@ namespace NoxStudio
 
         uint64_t SongRevision() const { return m_SongRevision; }
         bool IsRendering() const;
+        bool IsExporting() const { return m_Export.valid(); }
 
         void SelectTrack(int track);
         int SelectedTrack() const { return m_SelectedTrack; }
@@ -85,6 +101,11 @@ namespace NoxStudio
         NoxUI::Ref<NoxUI::UIElement> BuildRollTools();
         NoxUI::Ref<NoxUI::UIElement> BuildFooter();
 
+        void Ask(std::string title, std::vector<std::string> lines, std::vector<NoxUI::UIModal::Button> buttons, const NoxUI::Ref<NoxUI::UIElement>& extra = nullptr);
+        void IfSaved(const std::string& before, std::function<void()> then);
+        void WriteSong(const std::filesystem::path& path, std::function<void()> then);
+        void StartExport();
+        void ToggleLoop();
         void RebuildTrackPills();
         void SongChanged(const std::string& what, double renderSeconds, bool renderingAsync = false);
         void StartAsyncRender(const std::string& what, bool songSummary);
@@ -100,7 +121,14 @@ namespace NoxStudio
         NoxUI::UIContext& m_Context;
         StudioSession& m_Session;
         StudioPlayer& m_Player;
+        StudioDocument& m_Document;
         StudioWindowHost m_Host;
+        bool m_Asking = false;            // a dialog is open
+        std::function<void()> m_Accept;   // its primary button (Enter)
+        std::future<StudioDocument::ExportResult> m_Export;
+        std::string m_Title;
+        uint64_t m_MixChecked = 0;        // the song's revision whose mix was looked at
+        bool m_AutosaveFailed = false;
 
         NoxUI::Ref<NoxUI::UIStackBox> m_Root;
         NoxUI::Ref<StudioGraphView> m_Graph;

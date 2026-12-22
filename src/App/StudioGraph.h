@@ -54,6 +54,8 @@ namespace NoxStudio
         std::function<void(size_t track, const std::string& what)> OnSoundCommitted;
         // An effect node's × remove button was clicked.
         std::function<void(size_t track, size_t effectIndex)> OnEffectRemoved;
+        // An effect's light was clicked: it is bypassed now, or heard again.
+        std::function<void(size_t track, size_t effectIndex)> OnEffectBypassed;
         // A finished change on the Mixer node (a slider let go, Ctrl+click 0 dB, Mute): one undo step.
         std::function<void(const std::string& what)> OnMixCommitted;
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
@@ -79,8 +81,9 @@ namespace NoxStudio
             int EffectIndex = -1;
             NoxUI::UIVec2 Position{ 0.0f, 0.0f }; // graph space (pixels at zoom 1), top-left
             bool Collapsed = false;
+            float Height = 0.0f; // as it was when the nodes were laid out
         };
-        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode, RemoveEffect };
+        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode, RemoveEffect, BypassEffect };
         struct Hit
         {
             NoxUI::UIRect Rect;
@@ -98,6 +101,8 @@ namespace NoxStudio
         size_t ExpectedNodeCount() const;
         // A pin's screen position: `input` pins on the left edge, outputs on the right, at their row.
         NoxUI::UIVec2 PinPosition(int nodeIndex, bool input, int row) const;
+        // The dial `index` of an instrument or effect node and its value; nullptr: there is none.
+        const InstrumentDial* DialAt(const Node& node, int index, float& outValue) const;
         void SetSliderFromX(size_t track, float x, bool fine, float dx);
 
         StudioSession& m_Session;
@@ -114,6 +119,7 @@ namespace NoxStudio
         Drag m_Drag = Drag::None;
         int m_DragNode = -1;
         int m_DragIndex = -1;
+        float m_DragUnit = 0.0f; // (the dial's turn while it is dragged)
         NoxUI::UIVec2 m_LastPointer{ 0.0f, 0.0f };
 
         // What the paint shows that changes outside events (for the state hash): lights, mix, the session's values.
