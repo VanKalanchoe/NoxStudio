@@ -741,6 +741,832 @@ namespace NoxStudio
             song.Tracks = { std::move(flute), std::move(harp), std::move(ep), std::move(chime), std::move(bass), std::move(strings) };
             return song;
         }
+
+        // Original Direction 1: "Cloud Lo-Fi (Original)" — Modern chill jazz-hop sky flight (F Major 9, 98 BPM, 16 bars).
+        NoxAudio::MusicSong MakeCloudLofiSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Cloud Lo-Fi";
+            song.Tempo = 98.0;
+
+            NoxAudio::MusicTrack kalimba = MakeConceptTrack("Kalimba Lead",  "Kalimba",        -1.5f,  0.12f);
+            NoxAudio::MusicTrack rhodes  = MakeConceptTrack("Jazz Rhodes",   "Electric Piano", -2.5f, -0.22f);
+            NoxAudio::MusicTrack pluck   = MakeConceptTrack("Sky Plucks",    "Pluck Synth",    -6.0f,  0.28f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Groove Bass",   "Electric Bass",  -1.5f,  0.00f);
+            NoxAudio::MusicTrack choir   = MakeConceptTrack("Cloud Choir",   "Choir Pad",      -9.0f,  0.00f);
+            NoxAudio::MusicTrack drums   = MakeConceptTrack("Lo-Fi Beat",    StudioSession::kDrumKit, -13.0f, 0.00f, true);
+
+            // Lush jazz-hop 9th/11th chord progression in F Major
+            struct BarChord { int32_t root; int32_t pass; int32_t c[4]; };
+            const BarChord prog[16] = {
+                { 41, 40, { 57, 60, 64, 67 } }, { 40, 38, { 55, 59, 62, 67 } }, // Fmaj9, Em7
+                { 38, 36, { 57, 60, 64, 65 } }, { 36, 40, { 55, 59, 62, 64 } }, // Dm9, Cmaj9
+                { 34, 36, { 53, 57, 60, 62 } }, { 33, 38, { 55, 57, 60, 64 } }, // Bbmaj9, Am7
+                { 31, 33, { 53, 57, 58, 62 } }, { 36, 43, { 55, 58, 62, 64 } }, // Gm9, C9
+                { 34, 36, { 53, 57, 60, 62 } }, { 36, 40, { 55, 59, 62, 64 } }, // Bbmaj9, Cmaj9
+                { 33, 36, { 55, 57, 60, 64 } }, { 38, 41, { 57, 60, 64, 65 } }, // Am7, Dm9
+                { 31, 34, { 53, 57, 58, 62 } }, { 33, 38, { 55, 57, 60, 64 } }, // Gm9, Am7
+                { 34, 36, { 53, 57, 60, 62 } }, { 36, 41, { 55, 58, 62, 64 } }  // Bbmaj9, C9 -> Fmaj9
+            };
+
+            for (int bar = 0; bar < 16; ++bar)
+            {
+                const double b0 = bar * 4.0;
+                const BarChord& ch = prog[bar];
+
+                // Laid-back syncopated lo-fi bass groove
+                bass.Notes.push_back({ b0 + 0.00, 1.40, ch.root,      0.84f });
+                bass.Notes.push_back({ b0 + 1.75, 0.55, ch.root + 12, 0.62f });
+                bass.Notes.push_back({ b0 + 2.50, 0.90, ch.root,      0.76f });
+                bass.Notes.push_back({ b0 + 3.50, 0.42, ch.pass,      0.66f });
+
+                // Warm swung Rhodes jazz comping (gentle rolled chord + offbeat lift)
+                for (int i = 0; i < 4; ++i)
+                    rhodes.Notes.push_back({ b0 + 0.00 + i * 0.025, 2.20, ch.c[i], 0.56f });
+                for (int i = 0; i < 4; ++i)
+                    rhodes.Notes.push_back({ b0 + 2.50 + i * 0.020, 1.25, ch.c[i], 0.44f });
+
+                // Sparkling Pluck Synth call-and-response arps in Section B
+                if (bar >= 8)
+                {
+                    pluck.Notes.push_back({ b0 + 0.50, 0.45, ch.c[2] + 12, 0.56f });
+                    pluck.Notes.push_back({ b0 + 1.50, 0.45, ch.c[3] + 12, 0.62f });
+                    pluck.Notes.push_back({ b0 + 2.75, 0.45, ch.c[1] + 12, 0.52f });
+                    pluck.Notes.push_back({ b0 + 3.50, 0.45, ch.c[2] + 12, 0.58f });
+
+                    // Dreamy cloud choir swell
+                    for (int i = 0; i < 3; ++i)
+                        choir.Notes.push_back({ b0, 3.85, ch.c[i] + 12, 0.48f });
+                }
+
+                // Swung lo-fi boom-bap beat (slightly swung 8th hats!)
+                drums.Notes.push_back({ b0 + 0.00, 0.25, 36, 0.72f });
+                drums.Notes.push_back({ b0 + 1.00, 0.20, 38, 0.56f });
+                drums.Notes.push_back({ b0 + 1.75, 0.22, 36, 0.48f });
+                drums.Notes.push_back({ b0 + 2.50, 0.25, 36, 0.66f });
+                drums.Notes.push_back({ b0 + 3.00, 0.20, 38, 0.60f });
+                for (int h = 0; h < 8; ++h)
+                {
+                    const double swing = (h % 2 == 1) ? 0.08 : 0.0;
+                    drums.Notes.push_back({ b0 + h * 0.5 + swing, 0.10, 42, (h % 2 == 0) ? 0.34f : 0.22f });
+                }
+            }
+
+            // Warm, modern syncopated Kalimba lead melody (F Major pentatonic + 9ths)
+            struct Mel { double beat; double len; int32_t key; float vel; };
+            const Mel melody[] = {
+                // Bars 0-3
+                {  0.50, 0.65, 72, 0.80f }, {  1.25, 0.55, 76, 0.84f }, {  2.00, 0.90, 79, 0.88f }, {  3.25, 0.55, 76, 0.74f },
+                {  4.00, 0.85, 74, 0.82f }, {  5.25, 0.55, 72, 0.76f }, {  6.00, 1.30, 69, 0.74f },
+                {  8.50, 0.55, 69, 0.76f }, {  9.25, 0.55, 72, 0.80f }, { 10.00, 0.90, 76, 0.86f }, { 11.25, 0.55, 74, 0.78f },
+                { 12.00, 0.90, 72, 0.82f }, { 13.50, 1.40, 67, 0.74f },
+                // Bars 4-7
+                { 16.50, 0.65, 74, 0.82f }, { 17.25, 0.55, 77, 0.86f }, { 18.00, 0.90, 76, 0.82f }, { 19.25, 0.55, 72, 0.76f },
+                { 20.00, 0.85, 72, 0.80f }, { 21.25, 0.55, 69, 0.74f }, { 22.00, 1.30, 67, 0.72f },
+                { 24.50, 0.55, 69, 0.76f }, { 25.25, 0.55, 70, 0.80f }, { 26.00, 0.85, 72, 0.84f }, { 27.00, 0.80, 74, 0.82f },
+                { 28.00, 0.85, 76, 0.86f }, { 29.25, 0.60, 74, 0.78f }, { 30.00, 1.30, 72, 0.76f },
+                // Bars 8-11 (Section B: Floating above the clouds!)
+                { 32.50, 0.65, 77, 0.86f }, { 33.25, 0.55, 81, 0.90f }, { 34.00, 0.90, 79, 0.86f }, { 35.25, 0.55, 77, 0.80f },
+                { 36.00, 0.85, 76, 0.84f }, { 37.25, 0.55, 79, 0.88f }, { 38.00, 1.30, 76, 0.82f },
+                { 40.50, 0.55, 72, 0.78f }, { 41.25, 0.55, 76, 0.84f }, { 42.00, 0.90, 79, 0.88f }, { 43.25, 0.55, 76, 0.80f },
+                { 44.00, 0.90, 77, 0.86f }, { 45.25, 0.55, 74, 0.78f }, { 46.00, 1.30, 72, 0.76f },
+                // Bars 12-15
+                { 48.50, 0.55, 70, 0.80f }, { 49.25, 0.55, 74, 0.84f }, { 50.00, 0.90, 77, 0.88f }, { 51.25, 0.55, 74, 0.78f },
+                { 52.00, 0.85, 76, 0.84f }, { 53.25, 0.55, 72, 0.78f }, { 54.00, 1.30, 69, 0.74f },
+                { 56.50, 0.55, 70, 0.80f }, { 57.25, 0.55, 72, 0.82f }, { 58.00, 0.85, 74, 0.86f }, { 59.00, 0.75, 77, 0.88f },
+                { 60.00, 0.85, 76, 0.84f }, { 61.25, 0.60, 74, 0.78f }, { 62.00, 1.30, 72, 0.74f }
+            };
+            for (const Mel& m : melody)
+                kalimba.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            song.Tracks = { std::move(kalimba), std::move(rhodes), std::move(pluck), std::move(bass), std::move(choir), std::move(drums) };
+            return song;
+        }
+
+        // Original Direction 2: "Koto Skies (Original)" — East-Asian Sky Fantasy (D Lydian / Pentatonic, 122 BPM, 16 bars).
+        NoxAudio::MusicSong MakeKotoSkiesSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Koto Skies";
+            song.Tempo = 122.0;
+
+            NoxAudio::MusicTrack koto    = MakeConceptTrack("Silk Koto",     "Koto",          -1.5f, -0.14f);
+            NoxAudio::MusicTrack marimba = MakeConceptTrack("Bamboo Marimba","Marimba",       -2.0f,  0.28f);
+            NoxAudio::MusicTrack violin  = MakeConceptTrack("Sky Violin",    "Solo Violin",   -2.5f,  0.14f);
+            NoxAudio::MusicTrack box     = MakeConceptTrack("Wind Chime Box","Music Box",     -5.0f, -0.28f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Temple Sub",    "Deep Sub Bass", -1.0f,  0.00f);
+            NoxAudio::MusicTrack drums   = MakeConceptTrack("Taiko Breeze",  StudioSession::kDrumKit, -13.5f, 0.00f, true);
+
+            // Uplifting East-Asian Lydian/sus2 harmony (D -> E/D -> Gmaj7#11 -> A6 -> Bm9 -> G -> Em9 -> A7sus4)
+            struct BarChord { int32_t root; int32_t fifth; int32_t c[4]; };
+            const BarChord prog[16] = {
+                { 38, 45, { 57, 62, 64, 66 } }, { 38, 45, { 57, 62, 64, 66 } }, // Dadd9 (2 bars)
+                { 40, 47, { 56, 59, 64, 66 } }, { 40, 47, { 56, 59, 64, 66 } }, // E/D Lydian shimmer! (2 bars)
+                { 43, 38, { 59, 62, 66, 69 } }, { 45, 40, { 57, 61, 64, 66 } }, // Gmaj7, A6
+                { 35, 42, { 57, 59, 62, 66 } }, { 45, 40, { 57, 62, 64, 69 } }, // Bm7, A7sus4
+                { 43, 38, { 59, 62, 66, 69 } }, { 45, 40, { 57, 61, 64, 66 } }, // Gmaj7, A6
+                { 35, 42, { 57, 59, 62, 66 } }, { 42, 37, { 57, 61, 64, 66 } }, // Bm7, F#m7
+                { 43, 38, { 59, 62, 66, 69 } }, { 40, 47, { 59, 62, 64, 66 } }, // Gmaj7, Em9
+                { 38, 45, { 57, 62, 64, 66 } }, { 45, 40, { 57, 62, 64, 69 } }  // Dadd9, A7sus4 -> D
+            };
+
+            for (int bar = 0; bar < 16; ++bar)
+            {
+                const double b0 = bar * 4.0;
+                const BarChord& ch = prog[bar];
+
+                // Deep temple bass pulse
+                bass.Notes.push_back({ b0 + 0.0, 2.20, ch.root, 0.84f });
+                bass.Notes.push_back({ b0 + 2.5, 1.25, ch.fifth, 0.66f });
+
+                // Uplifting bamboo Marimba rhythmic counter-ostinato
+                const int pat[6] = { 0, 1, 2, 3, 2, 1 };
+                const double offs[6] = { 0.0, 0.5, 1.5, 2.0, 2.5, 3.5 };
+                for (int s = 0; s < 6; ++s)
+                    marimba.Notes.push_back({ b0 + offs[s], 0.40, ch.c[pat[s]] + (s == 3 ? 12 : 0), (s == 0 || s == 3) ? 0.66f : 0.48f });
+
+                // Delicate wind-chime Music Box glints every 2 bars
+                if (bar % 2 == 0)
+                {
+                    box.Notes.push_back({ b0 + 0.0, 1.50, ch.c[3] + 12, 0.62f });
+                    box.Notes.push_back({ b0 + 0.5, 1.30, ch.c[2] + 12, 0.48f });
+                }
+
+                // Airy taiko-style drum groove
+                drums.Notes.push_back({ b0 + 0.0, 0.25, 36, 0.68f });
+                drums.Notes.push_back({ b0 + 1.5, 0.22, 45, 0.52f });
+                drums.Notes.push_back({ b0 + 2.0, 0.25, 36, 0.58f });
+                drums.Notes.push_back({ b0 + 3.0, 0.20, 48, 0.56f });
+                if (bar % 2 == 1)
+                    drums.Notes.push_back({ b0 + 3.5, 0.18, 43, 0.50f });
+                for (int h = 0; h < 4; ++h)
+                    drums.Notes.push_back({ b0 + h + 0.5, 0.10, 42, 0.30f });
+            }
+
+            // Crisp, soaring East-Asian pentatonic + Lydian #4 Koto melody (D E F# G# A B)
+            struct Mel { double beat; double len; int32_t key; float vel; };
+            const Mel kotoMel[] = {
+                // Bars 0-3 (Dadd9 -> E Lydian shimmer!)
+                {  0.0, 0.45, 74, 0.84f }, {  0.5, 0.45, 76, 0.80f }, {  1.0, 0.90, 78, 0.88f }, {  2.0, 0.45, 81, 0.90f }, {  2.5, 0.45, 78, 0.78f }, {  3.0, 0.90, 76, 0.80f },
+                {  4.0, 0.90, 74, 0.82f }, {  5.0, 0.45, 71, 0.74f }, {  5.5, 0.45, 74, 0.78f }, {  6.0, 1.50, 76, 0.82f },
+                {  8.0, 0.45, 76, 0.82f }, {  8.5, 0.45, 78, 0.84f }, {  9.0, 0.90, 80, 0.90f }, { 10.0, 0.45, 83, 0.92f }, { 10.5, 0.45, 80, 0.80f }, { 11.0, 0.90, 78, 0.82f },
+                { 12.0, 0.90, 76, 0.82f }, { 13.0, 0.90, 78, 0.84f }, { 14.0, 1.50, 81, 0.88f },
+                // Bars 4-7 (Gmaj7 -> A6 -> Bm7 -> A7sus4)
+                { 16.0, 0.45, 83, 0.88f }, { 16.5, 0.45, 81, 0.82f }, { 17.0, 0.90, 78, 0.84f }, { 18.0, 0.90, 74, 0.80f }, { 19.0, 0.90, 76, 0.82f },
+                { 20.0, 0.45, 78, 0.84f }, { 20.5, 0.45, 81, 0.88f }, { 21.0, 0.90, 85, 0.92f }, { 22.0, 1.50, 81, 0.84f },
+                { 24.0, 0.45, 78, 0.82f }, { 24.5, 0.45, 76, 0.78f }, { 25.0, 0.90, 74, 0.82f }, { 26.0, 0.90, 71, 0.76f }, { 27.0, 0.90, 74, 0.80f },
+                { 28.0, 0.45, 76, 0.82f }, { 28.5, 0.45, 78, 0.84f }, { 29.0, 0.90, 81, 0.88f }, { 30.0, 1.40, 76, 0.80f },
+                // Bars 8-15 (Section B: Koto cascading flourishes while Sky Violin soars!)
+                { 32.0, 0.45, 71, 0.78f }, { 32.5, 0.45, 74, 0.80f }, { 33.0, 0.45, 78, 0.84f }, { 33.5, 0.45, 81, 0.86f }, { 34.0, 0.90, 83, 0.88f }, { 35.0, 0.90, 81, 0.82f },
+                { 36.0, 0.45, 73, 0.78f }, { 36.5, 0.45, 76, 0.80f }, { 37.0, 0.45, 81, 0.86f }, { 37.5, 0.45, 85, 0.90f }, { 38.0, 1.50, 81, 0.82f },
+                { 40.0, 0.45, 71, 0.78f }, { 40.5, 0.45, 74, 0.80f }, { 41.0, 0.45, 78, 0.84f }, { 41.5, 0.45, 83, 0.88f }, { 42.0, 0.90, 81, 0.84f }, { 43.0, 0.90, 78, 0.80f },
+                { 44.0, 0.45, 73, 0.76f }, { 44.5, 0.45, 76, 0.80f }, { 45.0, 0.90, 78, 0.84f }, { 46.0, 1.50, 76, 0.78f },
+                { 48.0, 0.45, 74, 0.80f }, { 48.5, 0.45, 78, 0.84f }, { 49.0, 0.45, 81, 0.88f }, { 49.5, 0.45, 83, 0.90f }, { 50.0, 0.90, 86, 0.92f }, { 51.0, 0.90, 83, 0.84f },
+                { 52.0, 0.45, 76, 0.80f }, { 52.5, 0.45, 79, 0.82f }, { 53.0, 0.90, 83, 0.86f }, { 54.0, 1.50, 81, 0.82f },
+                { 56.0, 0.45, 74, 0.82f }, { 56.5, 0.45, 78, 0.84f }, { 57.0, 0.90, 81, 0.88f }, { 58.0, 0.90, 78, 0.82f }, { 59.0, 0.90, 76, 0.80f },
+                { 60.0, 0.90, 74, 0.80f }, { 61.0, 0.90, 76, 0.82f }, { 62.0, 1.30, 78, 0.84f }
+            };
+            for (const Mel& m : kotoMel)
+                koto.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // Sweeping Solo Violin enters in Section B (bars 8..15) for breathtaking sky-shrine lift!
+            const Mel vlnMel[] = {
+                { 32.0, 1.85, 83, 0.82f }, { 34.0, 1.85, 81, 0.78f },
+                { 36.0, 1.85, 85, 0.86f }, { 38.0, 1.85, 81, 0.78f },
+                { 40.0, 1.85, 83, 0.84f }, { 42.0, 0.90, 81, 0.78f }, { 43.0, 0.90, 78, 0.76f },
+                { 44.0, 3.60, 81, 0.82f },
+                { 48.0, 1.85, 86, 0.88f }, { 50.0, 1.85, 83, 0.82f },
+                { 52.0, 1.85, 81, 0.80f }, { 54.0, 1.85, 79, 0.76f },
+                { 56.0, 1.85, 81, 0.84f }, { 58.0, 1.85, 78, 0.78f },
+                { 60.0, 3.40, 76, 0.78f }
+            };
+            for (const Mel& m : vlnMel)
+                violin.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            song.Tracks = { std::move(koto), std::move(marimba), std::move(violin), std::move(box), std::move(bass), std::move(drums) };
+            return song;
+        }
+
+        // Original Direction 3: "Sunbeam Hybrid (Original)" — Retro-Modern Synth-Acoustic Indie Hit (E Major, 128 BPM, 16 bars).
+        NoxAudio::MusicSong MakeSunbeamHybridSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Sunbeam Hybrid";
+            song.Tempo = 128.0;
+
+            NoxAudio::MusicTrack pluck   = MakeConceptTrack("Sunbeam Pluck",  "Pluck Synth",   -1.5f,  0.08f);
+            NoxAudio::MusicTrack harp    = MakeConceptTrack("Acoustic Harp",  "Celtic Harp",   -3.0f, -0.30f);
+            NoxAudio::MusicTrack fmpiano = MakeConceptTrack("Glossy FM Keys", "FM Bell Piano", -3.0f,  0.26f);
+            NoxAudio::MusicTrack chip    = MakeConceptTrack("Indie Chip Duet","Chiptune Lead", -6.0f, -0.22f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Upright Bass",   "Acoustic Bass",  1.5f,  0.00f);
+            NoxAudio::MusicTrack drums   = MakeConceptTrack("Hybrid Drums",   StudioSession::kDrumKit, -13.0f, 0.00f, true);
+
+            // Bright modern indie-pop E Major progression (E -> B/D# -> C#m7 -> A2 -> F#m7 -> B7sus4 -> G#m7 -> A2)
+            struct BarChord { int32_t root; int32_t fifth; int32_t c[4]; };
+            const BarChord prog[16] = {
+                { 40, 47, { 56, 59, 64, 68 } }, { 39, 47, { 54, 59, 63, 66 } }, // E, B/D#
+                { 37, 44, { 56, 59, 61, 64 } }, { 33, 40, { 56, 59, 61, 64 } }, // C#m7, Amaj9
+                { 42, 37, { 56, 57, 61, 64 } }, { 35, 42, { 54, 57, 59, 64 } }, // F#m9, B7sus4
+                { 40, 47, { 56, 59, 64, 68 } }, { 35, 42, { 54, 59, 63, 66 } }, // E, B
+                { 33, 40, { 56, 59, 61, 64 } }, { 35, 42, { 54, 59, 63, 66 } }, // Amaj9, B
+                { 44, 39, { 54, 56, 59, 63 } }, { 37, 44, { 56, 59, 61, 64 } }, // G#m7, C#m7
+                { 42, 37, { 56, 57, 61, 64 } }, { 44, 39, { 56, 59, 63, 66 } }, // F#m9, G#m7
+                { 33, 40, { 56, 59, 61, 64 } }, { 35, 42, { 54, 57, 59, 64 } }  // Amaj9, B7sus4 -> E
+            };
+
+            for (int bar = 0; bar < 16; ++bar)
+            {
+                const double b0 = bar * 4.0;
+                const BarChord& ch = prog[bar];
+
+                // Bouncy acoustic upright bass grounding the glossy synths!
+                bass.Notes.push_back({ b0 + 0.0, 1.30, ch.root,  0.86f });
+                bass.Notes.push_back({ b0 + 1.5, 0.45, ch.fifth, 0.64f });
+                bass.Notes.push_back({ b0 + 2.0, 1.30, ch.root,  0.80f });
+                bass.Notes.push_back({ b0 + 3.5, 0.45, ch.fifth, 0.68f });
+
+                // Rolling acoustic Celtic Harp 8ths (the organic half of the hybrid!)
+                const int pat[8] = { 0, 1, 2, 3, 1, 2, 3, 2 };
+                for (int s = 0; s < 8; ++s)
+                    harp.Notes.push_back({ b0 + s * 0.5, 0.75, ch.c[pat[s]], (s == 0 || s == 4) ? 0.62f : 0.44f });
+
+                // Glossy FM Bell Piano chord stabs (the modern synth half!)
+                for (int i = 0; i < 4; ++i)
+                    fmpiano.Notes.push_back({ b0 + 0.0, 1.40, ch.c[i], 0.56f });
+                for (int i = 0; i < 4; ++i)
+                    fmpiano.Notes.push_back({ b0 + 2.5, 1.20, ch.c[i], 0.48f });
+
+                // Crisp modern indie-arcade beat
+                drums.Notes.push_back({ b0 + 0.0, 0.22, 36, 0.76f });
+                drums.Notes.push_back({ b0 + 1.0, 0.18, 38, 0.64f });
+                drums.Notes.push_back({ b0 + 2.0, 0.22, 36, 0.70f });
+                drums.Notes.push_back({ b0 + 2.5, 0.18, 36, 0.50f });
+                drums.Notes.push_back({ b0 + 3.0, 0.18, 38, 0.68f });
+                for (int h = 0; h < 8; ++h)
+                    drums.Notes.push_back({ b0 + h * 0.5, 0.10, 42, (h % 2 == 0) ? 0.34f : 0.22f });
+            }
+
+            // Joyful, instantly hummable indie-pop Pluck Synth hook (E Major) + Chiptune harmony in Section B!
+            struct Mel { double beat; double len; int32_t key; float vel; int32_t harm; };
+            const Mel melody[] = {
+                // Bars 0-3
+                {  0.0, 0.45, 76, 0.86f, 0 }, {  0.5, 0.45, 80, 0.84f, 0 }, {  1.0, 0.90, 83, 0.90f, 0 }, {  2.0, 0.45, 80, 0.80f, 0 }, {  2.5, 0.45, 78, 0.78f, 0 }, {  3.0, 0.85, 76, 0.82f, 0 },
+                {  4.0, 0.45, 75, 0.82f, 0 }, {  4.5, 0.45, 78, 0.84f, 0 }, {  5.0, 0.90, 83, 0.88f, 0 }, {  6.0, 1.40, 78, 0.80f, 0 },
+                {  8.0, 0.45, 76, 0.84f, 0 }, {  8.5, 0.45, 80, 0.86f, 0 }, {  9.0, 0.90, 85, 0.90f, 0 }, { 10.0, 0.45, 83, 0.82f, 0 }, { 10.5, 0.45, 80, 0.80f, 0 }, { 11.0, 0.85, 76, 0.80f, 0 },
+                { 12.0, 0.90, 78, 0.84f, 0 }, { 13.0, 0.45, 80, 0.84f, 0 }, { 13.5, 0.45, 78, 0.78f, 0 }, { 14.0, 1.40, 76, 0.80f, 0 },
+                // Bars 4-7
+                { 16.0, 0.45, 73, 0.82f, 0 }, { 16.5, 0.45, 76, 0.84f, 0 }, { 17.0, 0.90, 81, 0.88f, 0 }, { 18.0, 0.45, 80, 0.82f, 0 }, { 18.5, 0.45, 78, 0.80f, 0 }, { 19.0, 0.85, 76, 0.80f, 0 },
+                { 20.0, 0.90, 78, 0.84f, 0 }, { 21.0, 0.90, 80, 0.86f, 0 }, { 22.0, 1.40, 75, 0.80f, 0 },
+                { 24.0, 0.45, 76, 0.84f, 0 }, { 24.5, 0.45, 80, 0.86f, 0 }, { 25.0, 0.90, 83, 0.90f, 0 }, { 26.0, 0.90, 80, 0.84f, 0 }, { 27.0, 0.85, 76, 0.80f, 0 },
+                { 28.0, 0.45, 78, 0.84f, 0 }, { 28.5, 0.45, 80, 0.86f, 0 }, { 29.0, 0.90, 83, 0.90f, 0 }, { 30.0, 1.40, 78, 0.82f, 0 },
+                // Bars 8-15 (Section B: Chiptune Lead joins in joyful 3rds & 6ths!)
+                { 32.0, 0.90, 85, 0.90f, 80 }, { 33.0, 0.45, 83, 0.84f, 78 }, { 33.5, 0.45, 80, 0.82f, 76 }, { 34.0, 0.90, 81, 0.86f, 76 }, { 35.0, 0.85, 76, 0.80f, 73 },
+                { 36.0, 0.90, 83, 0.88f, 78 }, { 37.0, 0.45, 80, 0.84f, 75 }, { 37.5, 0.45, 78, 0.80f, 75 }, { 38.0, 1.40, 75, 0.82f, 71 },
+                { 40.0, 0.45, 80, 0.84f, 75 }, { 40.5, 0.45, 83, 0.88f, 78 }, { 41.0, 0.90, 87, 0.92f, 83 }, { 42.0, 0.90, 83, 0.86f, 80 }, { 43.0, 0.85, 80, 0.82f, 76 },
+                { 44.0, 0.90, 85, 0.90f, 80 }, { 45.0, 0.45, 83, 0.84f, 78 }, { 45.5, 0.45, 80, 0.80f, 76 }, { 46.0, 1.40, 76, 0.80f, 73 },
+                { 48.0, 0.45, 78, 0.84f, 73 }, { 48.5, 0.45, 81, 0.88f, 76 }, { 49.0, 0.90, 85, 0.90f, 81 }, { 50.0, 0.90, 81, 0.84f, 78 }, { 51.0, 0.85, 78, 0.80f, 73 },
+                { 52.0, 0.45, 80, 0.86f, 75 }, { 52.5, 0.45, 83, 0.88f, 78 }, { 53.0, 0.90, 87, 0.92f, 83 }, { 54.0, 1.40, 83, 0.86f, 78 },
+                { 56.0, 0.45, 85, 0.90f, 81 }, { 56.5, 0.45, 83, 0.86f, 80 }, { 57.0, 0.90, 81, 0.88f, 76 }, { 58.0, 0.90, 80, 0.84f, 76 }, { 59.0, 0.85, 76, 0.80f, 73 },
+                { 60.0, 0.90, 78, 0.86f, 75 }, { 61.0, 0.90, 80, 0.88f, 76 }, { 62.0, 1.30, 83, 0.90f, 78 }
+            };
+            for (const Mel& m : melody)
+            {
+                pluck.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+                if (m.harm > 0)
+                    chip.Notes.push_back({ m.beat, m.len, m.harm, m.vel * 0.72f });
+            }
+
+            song.Tracks = { std::move(pluck), std::move(harp), std::move(fmpiano), std::move(chip), std::move(bass), std::move(drums) };
+            return song;
+        }
+
+        // Original Direction 4: "Funky Feathers (Original)" — Upbeat Jazz-Funk Arcade RPG (G Major / Dorian Funk, 126 BPM, 16 bars).
+        NoxAudio::MusicSong MakeFunkyFeathersSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Funky Feathers";
+            song.Tempo = 126.0;
+
+            NoxAudio::MusicTrack trumpet = MakeConceptTrack("Funk Trumpet",  "Trumpet",           -2.0f,  0.12f);
+            NoxAudio::MusicTrack fmpiano = MakeConceptTrack("Funky FM Keys", "FM Bell Piano",     -2.5f, -0.26f);
+            NoxAudio::MusicTrack pizz    = MakeConceptTrack("Pizz Counter",  "Pizzicato Strings", -3.5f,  0.28f);
+            NoxAudio::MusicTrack pluck   = MakeConceptTrack("Synth Funk",    "Pluck Synth",       -5.0f, -0.18f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Slap Bass",     "Electric Bass",     -1.0f,  0.00f);
+            NoxAudio::MusicTrack drums   = MakeConceptTrack("Funk Drums",    StudioSession::kDrumKit, -12.5f, 0.00f, true);
+
+            // Mario Kart / Paper Mario style jazz-funk 9th progression (G9 -> C9 -> Bm7 -> E9 -> Am9 -> D13 -> G9 -> D13)
+            struct BarChord { int32_t root; int32_t fifth; int32_t c[4]; };
+            const BarChord prog[16] = {
+                { 43, 50, { 59, 62, 65, 69 } }, { 36, 43, { 58, 62, 64, 67 } }, // G9, C9
+                { 35, 42, { 57, 59, 62, 66 } }, { 40, 47, { 56, 59, 62, 66 } }, // Bm7, E9
+                { 33, 40, { 55, 59, 60, 64 } }, { 38, 45, { 57, 60, 64, 66 } }, // Am9, D9
+                { 43, 50, { 59, 62, 66, 69 } }, { 38, 45, { 57, 60, 64, 66 } }, // Gmaj9, D9
+                { 36, 43, { 59, 62, 64, 67 } }, { 38, 45, { 57, 60, 64, 66 } }, // Cmaj9, D9
+                { 35, 42, { 57, 59, 62, 66 } }, { 40, 47, { 56, 59, 62, 66 } }, // Bm7, E9
+                { 33, 40, { 55, 59, 60, 64 } }, { 35, 42, { 57, 59, 62, 66 } }, // Am9, Bm7
+                { 36, 43, { 59, 62, 64, 67 } }, { 38, 45, { 57, 60, 64, 66 } }  // Cmaj9, D9 -> G9
+            };
+
+            for (int bar = 0; bar < 16; ++bar)
+            {
+                const double b0 = bar * 4.0;
+                const BarChord& ch = prog[bar];
+
+                // Driving syncopated funk electric bassline with octave slaps!
+                bass.Notes.push_back({ b0 + 0.00, 0.35, ch.root,      0.88f });
+                bass.Notes.push_back({ b0 + 0.75, 0.25, ch.root + 12, 0.74f });
+                bass.Notes.push_back({ b0 + 1.50, 0.35, ch.root,      0.82f });
+                bass.Notes.push_back({ b0 + 2.00, 0.35, ch.fifth,     0.78f });
+                bass.Notes.push_back({ b0 + 2.75, 0.25, ch.root + 12, 0.72f });
+                bass.Notes.push_back({ b0 + 3.25, 0.25, ch.fifth,     0.68f });
+                bass.Notes.push_back({ b0 + 3.50, 0.38, ch.root,      0.84f });
+
+                // Syncopated funk keyboard comping stabs
+                const double compOffs[4] = { 0.00, 0.75, 2.25, 3.00 };
+                const float compVels[4]  = { 0.62f, 0.48f, 0.56f, 0.52f };
+                for (int k = 0; k < 4; ++k)
+                    for (int i = 0; i < 4; ++i)
+                        fmpiano.Notes.push_back({ b0 + compOffs[k], 0.28, ch.c[i], compVels[k] });
+
+                // Bouncy Pizzicato Strings funk counter-stabs on beats 1.5 & 3.5
+                pizz.Notes.push_back({ b0 + 1.50, 0.25, ch.c[2] + 12, 0.66f });
+                pizz.Notes.push_back({ b0 + 2.50, 0.25, ch.c[3] + 12, 0.60f });
+                pizz.Notes.push_back({ b0 + 3.50, 0.25, ch.c[1] + 12, 0.64f });
+
+                // Tight funky drums with 16th ghost kick + fills every 4 bars
+                drums.Notes.push_back({ b0 + 0.00, 0.20, 36, 0.82f });
+                drums.Notes.push_back({ b0 + 1.00, 0.18, 38, 0.72f });
+                drums.Notes.push_back({ b0 + 1.75, 0.18, 36, 0.58f });
+                drums.Notes.push_back({ b0 + 2.50, 0.20, 36, 0.76f });
+                drums.Notes.push_back({ b0 + 3.00, 0.18, 38, 0.74f });
+                for (int h = 0; h < 8; ++h)
+                    drums.Notes.push_back({ b0 + h * 0.5, 0.10, (h == 7 && bar % 2 == 1) ? 46 : 42, (h % 2 == 0) ? 0.36f : 0.24f });
+                if (bar % 4 == 3)
+                {
+                    drums.Notes.push_back({ b0 + 3.25, 0.12, 48, 0.60f });
+                    drums.Notes.push_back({ b0 + 3.50, 0.12, 45, 0.64f });
+                    drums.Notes.push_back({ b0 + 3.75, 0.12, 43, 0.68f });
+                }
+            }
+
+            // Punchy, cheeky jazz-funk Trumpet lead + Synth Funk call-and-response in Section B!
+            struct Mel { double beat; double len; int32_t key; float vel; bool synthReply; };
+            const Mel melody[] = {
+                // Bars 0-3 (G9 -> C9 -> Bm7 -> E9)
+                {  0.00, 0.35, 74, 0.86f, false }, {  0.50, 0.35, 76, 0.84f, false }, {  1.00, 0.55, 79, 0.90f, false }, {  2.00, 0.35, 81, 0.86f, false }, {  2.50, 0.85, 79, 0.84f, false },
+                {  4.00, 0.35, 76, 0.84f, false }, {  4.50, 0.35, 79, 0.86f, false }, {  5.00, 0.60, 82, 0.90f, false }, {  6.00, 0.35, 79, 0.82f, false }, {  6.50, 0.85, 76, 0.80f, false },
+                {  8.00, 0.35, 74, 0.84f, false }, {  8.50, 0.35, 78, 0.86f, false }, {  9.00, 0.60, 81, 0.90f, false }, { 10.00, 0.80, 79, 0.84f, false }, { 11.00, 0.55, 76, 0.80f, false },
+                { 12.00, 0.40, 76, 0.84f, false }, { 12.50, 0.40, 79, 0.88f, false }, { 13.00, 0.40, 80, 0.90f, false }, { 13.50, 1.20, 76, 0.82f, false },
+                // Bars 4-7 (Am9 -> D9 -> Gmaj9 -> D9)
+                { 16.00, 0.35, 76, 0.86f, false }, { 16.50, 0.35, 79, 0.88f, false }, { 17.00, 0.60, 81, 0.90f, false }, { 18.00, 0.35, 79, 0.82f, false }, { 18.50, 0.85, 76, 0.80f, false },
+                { 20.00, 0.35, 74, 0.84f, false }, { 20.50, 0.35, 78, 0.86f, false }, { 21.00, 0.60, 81, 0.90f, false }, { 22.00, 0.85, 83, 0.92f, false }, { 23.00, 0.55, 81, 0.84f, false },
+                { 24.00, 0.65, 79, 0.90f, false }, { 25.00, 0.35, 76, 0.82f, false }, { 25.50, 0.35, 74, 0.80f, false }, { 26.00, 1.20, 71, 0.80f, false },
+                { 28.00, 0.35, 74, 0.84f, false }, { 28.50, 0.35, 76, 0.86f, false }, { 29.00, 0.35, 78, 0.88f, false }, { 29.50, 0.85, 81, 0.90f, false },
+                // Bars 8-15 (Section B: Brass + Synth Funk turbo trade-offs!)
+                { 32.00, 0.65, 83, 0.90f, false }, { 33.00, 0.35, 81, 0.84f, false }, { 33.50, 0.35, 79, 0.82f, false }, { 34.00, 0.35, 76, 0.84f, true  }, { 34.50, 0.35, 79, 0.86f, true  }, { 35.00, 0.65, 83, 0.90f, true  },
+                { 36.00, 0.65, 81, 0.88f, false }, { 37.00, 0.35, 79, 0.84f, false }, { 37.50, 0.35, 78, 0.82f, false }, { 38.00, 0.35, 74, 0.82f, true  }, { 38.50, 0.35, 78, 0.86f, true  }, { 39.00, 0.65, 81, 0.88f, true  },
+                { 40.00, 0.65, 83, 0.90f, false }, { 41.00, 0.35, 81, 0.84f, false }, { 41.50, 0.35, 78, 0.82f, false }, { 42.00, 0.35, 74, 0.82f, true  }, { 42.50, 0.35, 78, 0.86f, true  }, { 43.00, 0.65, 83, 0.90f, true  },
+                { 44.00, 0.40, 80, 0.88f, false }, { 44.50, 0.40, 83, 0.90f, false }, { 45.00, 0.85, 86, 0.94f, false }, { 46.00, 0.95, 83, 0.86f, true  },
+                { 48.00, 0.35, 81, 0.88f, false }, { 48.50, 0.35, 79, 0.84f, false }, { 49.00, 0.65, 76, 0.84f, false }, { 50.00, 0.35, 79, 0.86f, true  }, { 50.50, 0.85, 81, 0.88f, true  },
+                { 52.00, 0.35, 83, 0.90f, false }, { 52.50, 0.35, 81, 0.86f, false }, { 53.00, 0.65, 78, 0.84f, false }, { 54.00, 0.35, 81, 0.86f, true  }, { 54.50, 0.85, 83, 0.90f, true  },
+                { 56.00, 0.65, 84, 0.92f, false }, { 57.00, 0.35, 83, 0.88f, false }, { 57.50, 0.35, 81, 0.86f, false }, { 58.00, 0.90, 79, 0.86f, true  },
+                { 60.00, 0.35, 78, 0.86f, false }, { 60.50, 0.35, 81, 0.88f, false }, { 61.00, 0.35, 83, 0.90f, false }, { 61.50, 0.95, 86, 0.94f, false }
+            };
+            for (const Mel& m : melody)
+            {
+                if (m.synthReply)
+                    pluck.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+                else
+                    trumpet.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+            }
+
+            song.Tracks = { std::move(trumpet), std::move(fmpiano), std::move(pizz), std::move(pluck), std::move(bass), std::move(drums) };
+            return song;
+        }
+
+        // Waltz 1: "Hearth & Quests (Grand Waltz)" — Expanded 10-instrument storybook RPG village & guild waltz (D Major, 108 BPM, 3/4, 24 bars).
+        NoxAudio::MusicSong MakeHearthGrandWaltzSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Hearth & Quests (Grand Waltz)";
+            song.Tempo = 108.0;
+
+            NoxAudio::MusicTrack accord  = MakeConceptTrack("Accordion",      "Accordion",      -2.5f, -0.18f);
+            NoxAudio::MusicTrack violin  = MakeConceptTrack("Solo Violin",    "Solo Violin",    -2.0f,  0.16f);
+            NoxAudio::MusicTrack clar    = MakeConceptTrack("Clarinet",       "Clarinet",       -3.5f,  0.30f);
+            NoxAudio::MusicTrack cello   = MakeConceptTrack("Solo Cello",     "Solo Cello",     -2.5f, -0.24f);
+            NoxAudio::MusicTrack nylon   = MakeConceptTrack("Nylon Guitar",   "Nylon Guitar",   -3.5f, -0.36f);
+            NoxAudio::MusicTrack harp    = MakeConceptTrack("Celtic Harp",    "Celtic Harp",    -4.5f,  0.38f);
+            NoxAudio::MusicTrack celesta = MakeConceptTrack("Celesta",        "Celesta",        -4.0f,  0.10f);
+            NoxAudio::MusicTrack horn    = MakeConceptTrack("French Horn",    "French Horn",    -3.0f, -0.10f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Acoustic Bass",  "Acoustic Bass",   1.0f,  0.00f);
+            NoxAudio::MusicTrack strings = MakeConceptTrack("Warm Strings",   "Warm Strings",   -9.5f,  0.00f);
+
+            struct BarChord { int32_t root; int32_t fifth; int32_t c[3]; int32_t celloNote; };
+            const BarChord prog[24] = {
+                // Section A (0-7): Cozy Town Square — D, A/C#, Bm7, F#m7, G, D/F#, Em7, A7
+                { 38, 45, { 54, 57, 62 }, 50 }, { 37, 45, { 52, 57, 61 }, 49 },
+                { 35, 42, { 54, 59, 62 }, 47 }, { 42, 37, { 54, 57, 61 }, 45 },
+                { 43, 38, { 55, 59, 62 }, 47 }, { 42, 38, { 54, 57, 62 }, 50 },
+                { 40, 47, { 55, 59, 64 }, 52 }, { 45, 40, { 55, 57, 61 }, 49 },
+                // Section B (8-15): Soaring Duet — Bm7, F#m7, G, D, Em7, D/F#, G, A7
+                { 35, 42, { 54, 59, 62 }, 54 }, { 42, 37, { 54, 57, 61 }, 57 },
+                { 43, 38, { 55, 59, 62 }, 59 }, { 38, 45, { 54, 57, 62 }, 57 },
+                { 40, 47, { 55, 59, 64 }, 55 }, { 42, 38, { 54, 57, 62 }, 54 },
+                { 43, 38, { 55, 59, 62 }, 55 }, { 45, 40, { 55, 57, 61 }, 57 },
+                // Section C (16-23): Grand Festival Finale — Gmaj7, A/G, F#m7, Bm7, Em7, A7, D, D
+                { 43, 38, { 54, 59, 62 }, 59 }, { 43, 45, { 55, 57, 61 }, 57 },
+                { 42, 37, { 54, 57, 61 }, 54 }, { 35, 42, { 54, 59, 62 }, 59 },
+                { 40, 47, { 55, 59, 64 }, 55 }, { 45, 40, { 55, 57, 61 }, 57 },
+                { 38, 45, { 54, 57, 62 }, 50 }, { 38, 45, { 54, 57, 62 }, 54 }
+            };
+
+            for (int bar = 0; bar < 24; ++bar)
+            {
+                const double b0 = bar * 3.0;
+                const BarChord& ch = prog[bar];
+
+                // Acoustic Bass: warm resonant beat 1 + gentle leading pickup on odd bars
+                bass.Notes.push_back({ b0 + 0.0, 2.25, ch.root, 0.82f });
+                if (bar % 2 == 1 && bar < 23)
+                    bass.Notes.push_back({ b0 + 2.5, 0.45, ch.fifth, 0.52f });
+
+                // Nylon Guitar: warm classical oom-pah-pah strums on beats 2 & 3
+                for (double beat : { 1.0, 2.0 })
+                    for (int i = 0; i < 3; ++i)
+                        nylon.Notes.push_back({ b0 + beat + i * 0.03, 0.85, ch.c[i], (beat == 1.0 ? 0.62f : 0.48f) });
+
+                // Celtic Harp: flowing 3/4 rolling eighth arpeggios
+                const int32_t arp[6] = { ch.root + 12, ch.c[0], ch.c[1], ch.c[2], ch.c[1] + 12, ch.c[0] + 12 };
+                for (int s = 0; s < 6; ++s)
+                    harp.Notes.push_back({ b0 + s * 0.5, 1.15, arp[s], (s == 0) ? 0.64f : 0.46f });
+
+                // Solo Cello: warm bowed low-register singing line across the whole waltz
+                if (bar < 8)
+                {
+                    cello.Notes.push_back({ b0 + 0.0, 2.65, ch.celloNote, 0.68f });
+                }
+                else
+                {
+                    cello.Notes.push_back({ b0 + 0.0, 1.85, ch.celloNote, 0.76f });
+                    cello.Notes.push_back({ b0 + 2.0, 0.90, ch.c[1], 0.64f });
+                }
+
+                // Celesta: fairy-tale bell sparkles on phrase turns (every 2nd bar in A/B, every bar in C!)
+                if ((bar % 2 == 1) || bar >= 16)
+                {
+                    celesta.Notes.push_back({ b0 + 0.0, 1.10, ch.c[2] + 12, 0.56f });
+                    celesta.Notes.push_back({ b0 + 1.0, 0.90, ch.c[1] + 12, 0.48f });
+                    celesta.Notes.push_back({ b0 + 2.0, 0.95, ch.c[0] + 24, 0.54f });
+                }
+
+                // Warm Strings: rich ensemble bloom entering in B and swelling warmly through C
+                if (bar >= 8)
+                {
+                    const float sv = (bar >= 16) ? 0.56f : 0.46f;
+                    for (int i = 0; i < 3; ++i)
+                        strings.Notes.push_back({ b0, 2.85, ch.c[i] + 12, sv });
+                }
+
+                // Accordion switches to warm Parisian chord pumps in Section C while Violin & Horn soar!
+                if (bar >= 16)
+                {
+                    for (double beat : { 1.0, 2.0 })
+                        for (int i = 0; i < 3; ++i)
+                            accord.Notes.push_back({ b0 + beat, 0.65, ch.c[i], 0.46f });
+                }
+            }
+
+            struct Mel { double beat; double len; int32_t key; float vel; };
+
+            // Accordion Lead (Bars 0-15: cozy town waltz melody)
+            const Mel accMel[] = {
+                {  0.0, 1.40, 66, 0.76f }, {  1.5, 0.45, 69, 0.72f }, {  2.0, 0.90, 74, 0.80f },
+                {  3.0, 1.40, 73, 0.78f }, {  4.5, 0.45, 71, 0.70f }, {  5.0, 0.90, 69, 0.72f },
+                {  6.0, 1.40, 71, 0.78f }, {  7.5, 0.45, 69, 0.70f }, {  8.0, 0.90, 66, 0.72f },
+                {  9.0, 2.40, 69, 0.74f },
+                { 12.0, 1.40, 71, 0.78f }, { 13.5, 0.45, 74, 0.80f }, { 14.0, 0.90, 76, 0.82f },
+                { 15.0, 1.40, 74, 0.78f }, { 16.5, 0.45, 71, 0.72f }, { 17.0, 0.90, 69, 0.72f },
+                { 18.0, 1.40, 67, 0.74f }, { 19.5, 0.45, 69, 0.72f }, { 20.0, 0.90, 71, 0.76f },
+                { 21.0, 2.40, 69, 0.74f },
+                // Section B duet harmony underneath Solo Violin
+                { 24.0, 1.40, 74, 0.74f }, { 25.5, 0.45, 73, 0.68f }, { 26.0, 0.90, 71, 0.70f },
+                { 27.0, 1.40, 73, 0.72f }, { 28.5, 0.45, 71, 0.66f }, { 29.0, 0.90, 69, 0.68f },
+                { 30.0, 1.40, 71, 0.74f }, { 31.5, 0.45, 74, 0.76f }, { 32.0, 0.90, 79, 0.78f },
+                { 33.0, 2.40, 78, 0.74f },
+                { 36.0, 1.40, 76, 0.74f }, { 37.5, 0.45, 74, 0.70f }, { 38.0, 0.90, 71, 0.68f },
+                { 39.0, 1.40, 74, 0.72f }, { 40.5, 0.45, 71, 0.68f }, { 41.0, 0.90, 69, 0.68f },
+                { 42.0, 0.90, 71, 0.72f }, { 43.0, 0.90, 74, 0.74f }, { 44.0, 0.90, 76, 0.76f },
+                { 45.0, 2.20, 73, 0.74f }
+            };
+            for (const Mel& m : accMel)
+                accord.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // Clarinet: warm conversational answers in A & lyrical counterpoint in C
+            const Mel clarMel[] = {
+                {  9.0, 0.90, 78, 0.70f }, { 10.0, 0.90, 81, 0.76f }, { 11.0, 0.90, 78, 0.70f },
+                { 21.0, 0.90, 76, 0.70f }, { 22.0, 0.90, 79, 0.76f }, { 23.0, 0.90, 76, 0.70f },
+                // Section C warm woodwind harmony
+                { 48.0, 1.40, 74, 0.70f }, { 49.5, 0.45, 76, 0.68f }, { 50.0, 0.90, 78, 0.72f },
+                { 51.0, 1.40, 76, 0.70f }, { 52.5, 0.45, 74, 0.68f }, { 53.0, 0.90, 73, 0.70f },
+                { 54.0, 2.40, 74, 0.72f }, { 57.0, 2.40, 71, 0.70f },
+                { 60.0, 1.40, 71, 0.72f }, { 61.5, 0.45, 74, 0.72f }, { 62.0, 0.90, 76, 0.74f },
+                { 63.0, 2.40, 73, 0.72f }, { 66.0, 2.60, 74, 0.76f }, { 69.0, 2.40, 78, 0.74f }
+            };
+            for (const Mel& m : clarMel)
+                clar.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // Solo Violin: enters gracefully in Section B and leads the grand sweeping Section C finale!
+            const Mel vioMel[] = {
+                // Section B soaring upper harmony
+                { 24.0, 1.40, 78, 0.78f }, { 25.5, 0.45, 76, 0.72f }, { 26.0, 0.90, 74, 0.74f },
+                { 27.0, 1.40, 76, 0.78f }, { 28.5, 0.45, 74, 0.70f }, { 29.0, 0.90, 73, 0.74f },
+                { 30.0, 1.40, 74, 0.80f }, { 31.5, 0.45, 79, 0.82f }, { 32.0, 0.90, 83, 0.86f },
+                { 33.0, 2.40, 81, 0.80f },
+                { 36.0, 1.40, 79, 0.78f }, { 37.5, 0.45, 78, 0.74f }, { 38.0, 0.90, 76, 0.74f },
+                { 39.0, 1.40, 78, 0.78f }, { 40.5, 0.45, 74, 0.72f }, { 41.0, 0.90, 74, 0.72f },
+                { 42.0, 0.90, 74, 0.78f }, { 43.0, 0.90, 79, 0.82f }, { 44.0, 0.90, 78, 0.82f },
+                { 45.0, 2.20, 76, 0.78f },
+                // Section C Grand Finale soaring lead melody!
+                { 48.0, 1.40, 78, 0.84f }, { 49.5, 0.45, 81, 0.84f }, { 50.0, 0.90, 83, 0.88f },
+                { 51.0, 1.40, 81, 0.84f }, { 52.5, 0.45, 79, 0.80f }, { 53.0, 0.90, 78, 0.82f },
+                { 54.0, 1.40, 81, 0.86f }, { 55.5, 0.45, 78, 0.80f }, { 56.0, 0.90, 76, 0.80f },
+                { 57.0, 2.50, 74, 0.82f },
+                { 60.0, 1.40, 76, 0.82f }, { 61.5, 0.45, 78, 0.82f }, { 62.0, 0.90, 79, 0.86f },
+                { 63.0, 1.40, 81, 0.86f }, { 64.5, 0.45, 79, 0.80f }, { 65.0, 0.90, 76, 0.80f },
+                { 66.0, 2.65, 78, 0.86f },
+                { 69.0, 2.50, 74, 0.82f }
+            };
+            for (const Mel& m : vioMel)
+                violin.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // French Horn: noble golden orchestral swells through Section C (Bars 16-23)
+            const Mel hornMel[] = {
+                { 48.0, 2.60, 62, 0.76f }, { 51.0, 2.60, 61, 0.74f },
+                { 54.0, 2.60, 66, 0.78f }, { 57.0, 2.60, 62, 0.76f },
+                { 60.0, 2.60, 64, 0.76f }, { 63.0, 2.60, 69, 0.80f },
+                { 66.0, 2.75, 66, 0.82f }, { 69.0, 2.60, 62, 0.78f }
+            };
+            for (const Mel& m : hornMel)
+                horn.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            song.Tracks = {
+                std::move(accord), std::move(violin), std::move(clar), std::move(cello),
+                std::move(nylon), std::move(harp), std::move(celesta), std::move(horn),
+                std::move(bass), std::move(strings)
+            };
+            return song;
+        }
+
+        // Waltz 2: "Clockwork Aviary (Waltz)" — Brisk Ghibli-style sky-workshop waltz (Em -> G Major, 126 BPM, 3/4, 24 bars).
+        // Completely different chamber backing: Harpsichord + Pizzicato Strings + Solo Violin + Solo Cello + Celesta + Ocarina + Music Box!
+        NoxAudio::MusicSong MakeClockworkAviarySong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Clockwork Aviary (Waltz)";
+            song.Tempo = 126.0;
+
+            NoxAudio::MusicTrack violin  = MakeConceptTrack("Solo Violin",     "Solo Violin",       -1.5f, -0.12f);
+            NoxAudio::MusicTrack ocarina = MakeConceptTrack("Sky Ocarina",     "Ocarina",           -2.0f,  0.14f);
+            NoxAudio::MusicTrack cello   = MakeConceptTrack("Solo Cello",      "Solo Cello",        -2.5f,  0.24f);
+            NoxAudio::MusicTrack harpsi  = MakeConceptTrack("Clock Harpsi",    "Harpsichord",       -5.0f,  0.34f);
+            NoxAudio::MusicTrack pizz    = MakeConceptTrack("Pizzicato",       "Pizzicato Strings", -2.5f, -0.34f);
+            NoxAudio::MusicTrack celesta = MakeConceptTrack("Celesta",         "Celesta",           -4.0f, -0.22f);
+            NoxAudio::MusicTrack box     = MakeConceptTrack("Music Box",       "Music Box",         -5.5f,  0.36f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Acoustic Bass",   "Acoustic Bass",      1.0f,  0.00f);
+
+            struct BarChord { int32_t root; int32_t c[3]; int32_t celloNote; };
+            const BarChord prog[24] = {
+                // Section A (0-7, E Minor — classic Ghibli descending chromatic bass Em -> B7/D# -> Em/D -> C -> Am7 -> Em/G -> F#m7b5 -> B7)
+                { 40, { 55, 59, 64 }, 52 }, { 39, { 54, 57, 63 }, 51 },
+                { 38, { 55, 59, 64 }, 50 }, { 36, { 52, 55, 60 }, 48 },
+                { 45, { 55, 60, 64 }, 57 }, { 43, { 55, 59, 64 }, 55 },
+                { 42, { 57, 60, 64 }, 54 }, { 47, { 54, 57, 63 }, 59 },
+                // Section B (8-15, Sunny G Major Lift — soaring above the clouds!)
+                { 43, { 55, 59, 62 }, 55 }, { 42, { 54, 57, 62 }, 54 },
+                { 40, { 55, 59, 62 }, 52 }, { 47, { 54, 59, 62 }, 59 },
+                { 48, { 55, 60, 64 }, 60 }, { 47, { 55, 59, 62 }, 59 },
+                { 45, { 55, 60, 64 }, 57 }, { 50, { 54, 57, 60 }, 54 },
+                // Section C (16-23, Swirling Reprise — C -> D -> Bm7 -> Em -> Am7 -> B7 -> Em -> B7)
+                { 48, { 55, 60, 64 }, 55 }, { 50, { 54, 57, 62 }, 57 },
+                { 47, { 54, 59, 62 }, 59 }, { 40, { 55, 59, 64 }, 55 },
+                { 45, { 55, 60, 64 }, 57 }, { 47, { 54, 57, 63 }, 59 },
+                { 40, { 55, 59, 64 }, 52 }, { 47, { 54, 57, 63 }, 54 }
+            };
+
+            for (int bar = 0; bar < 24; ++bar)
+            {
+                const double b0 = bar * 3.0;
+                const BarChord& ch = prog[bar];
+
+                // Tight plucked waltz bass on beat 1
+                bass.Notes.push_back({ b0 + 0.0, 1.45, ch.root, 0.84f });
+
+                // Pizzicato Strings: crisp tiptoeing chamber oom-pah-pah on beats 2 & 3!
+                for (double beat : { 1.0, 2.0 })
+                    for (int i = 0; i < 3; ++i)
+                        pizz.Notes.push_back({ b0 + beat, 0.40, ch.c[i], (beat == 1.0 ? 0.68f : 0.56f) });
+
+                // Harpsichord: crisp clockwork baroque 6-eighth arpeggio engine (zero guitar/pad feel!)
+                const int32_t clock[6] = { ch.c[0], ch.c[1], ch.c[2], ch.c[1], ch.c[2], ch.c[0] + 12 };
+                for (int s = 0; s < 6; ++s)
+                    harpsi.Notes.push_back({ b0 + s * 0.5, 0.42, clock[s], (s % 2 == 0 ? 0.62f : 0.46f) });
+
+                // Solo Cello: rich sweeping legato line weaving underneath
+                cello.Notes.push_back({ b0 + 0.0, 2.65, ch.celloNote, (bar >= 16 ? 0.78f : 0.68f) });
+
+                // Celesta: delicate clockwork tick accents on beats 1 & 3
+                celesta.Notes.push_back({ b0 + 0.0, 0.90, ch.c[2] + 12, 0.50f });
+                if (bar % 2 == 1)
+                    celesta.Notes.push_back({ b0 + 2.0, 0.85, ch.c[1] + 12, 0.44f });
+
+                // Music Box: enchanting wind-up chimes in Section C!
+                if (bar >= 16)
+                {
+                    box.Notes.push_back({ b0 + 0.0, 0.85, ch.c[0] + 24, 0.56f });
+                    box.Notes.push_back({ b0 + 1.0, 0.85, ch.c[1] + 24, 0.52f });
+                    box.Notes.push_back({ b0 + 2.0, 0.85, ch.c[2] + 24, 0.58f });
+                }
+            }
+
+            struct Mel { double beat; double len; int32_t key; float vel; };
+
+            // Solo Violin: swirling whimsical E-minor Ghibli waltz in A & grand finale in C!
+            const Mel vioMel[] = {
+                // Bars 0-3 (Em -> B7/D# -> Em/D -> C)
+                {  0.0, 0.95, 71, 0.80f }, {  1.0, 0.95, 76, 0.84f }, {  2.0, 0.95, 79, 0.86f },
+                {  3.0, 1.40, 78, 0.84f }, {  4.5, 0.45, 75, 0.76f }, {  5.0, 0.95, 71, 0.78f },
+                {  6.0, 0.95, 76, 0.82f }, {  7.0, 0.95, 79, 0.86f }, {  8.0, 0.95, 83, 0.90f },
+                {  9.0, 2.45, 79, 0.84f },
+                // Bars 4-7 (Am7 -> Em/G -> F#m7b5 -> B7)
+                { 12.0, 1.40, 81, 0.86f }, { 13.5, 0.45, 79, 0.78f }, { 14.0, 0.95, 76, 0.80f },
+                { 15.0, 1.40, 79, 0.84f }, { 16.5, 0.45, 76, 0.78f }, { 17.0, 0.95, 71, 0.78f },
+                { 18.0, 0.95, 72, 0.80f }, { 19.0, 0.95, 76, 0.82f }, { 20.0, 0.95, 72, 0.80f },
+                { 21.0, 2.40, 75, 0.84f },
+                // Bars 16-23 (Section C Grand Reprise)
+                { 48.0, 1.40, 79, 0.86f }, { 49.5, 0.45, 81, 0.84f }, { 50.0, 0.95, 83, 0.90f },
+                { 51.0, 1.40, 81, 0.86f }, { 52.5, 0.45, 78, 0.82f }, { 53.0, 0.95, 74, 0.80f },
+                { 54.0, 1.40, 78, 0.84f }, { 55.5, 0.45, 79, 0.84f }, { 56.0, 0.95, 83, 0.88f },
+                { 57.0, 2.40, 79, 0.84f },
+                { 60.0, 0.95, 81, 0.86f }, { 61.0, 0.95, 79, 0.82f }, { 62.0, 0.95, 76, 0.82f },
+                { 63.0, 0.95, 78, 0.84f }, { 64.0, 0.95, 75, 0.82f }, { 65.0, 0.95, 71, 0.80f },
+                { 66.0, 2.50, 76, 0.88f },
+                { 69.0, 1.80, 75, 0.82f }, { 71.0, 0.90, 71, 0.78f }
+            };
+            for (const Mel& m : vioMel)
+                violin.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // Sky Ocarina: takes the spotlight in Sunny G Major Section B (Bars 8-15) + soft harmony in C!
+            const Mel ocMel[] = {
+                { 24.0, 1.40, 79, 0.82f }, { 25.5, 0.45, 83, 0.84f }, { 26.0, 0.95, 86, 0.88f },
+                { 27.0, 1.40, 81, 0.84f }, { 28.5, 0.45, 78, 0.78f }, { 29.0, 0.95, 74, 0.78f },
+                { 30.0, 1.40, 79, 0.82f }, { 31.5, 0.45, 81, 0.84f }, { 32.0, 0.95, 83, 0.86f },
+                { 33.0, 2.40, 78, 0.80f },
+                { 36.0, 1.40, 76, 0.82f }, { 37.5, 0.45, 79, 0.84f }, { 38.0, 0.95, 84, 0.88f },
+                { 39.0, 1.40, 83, 0.84f }, { 40.5, 0.45, 79, 0.80f }, { 41.0, 0.95, 74, 0.78f },
+                { 42.0, 0.95, 76, 0.80f }, { 43.0, 0.95, 79, 0.82f }, { 44.0, 0.95, 81, 0.84f },
+                { 45.0, 2.40, 78, 0.82f },
+                // Gentle floating answers in Section C
+                { 57.0, 0.95, 83, 0.74f }, { 58.0, 0.95, 86, 0.78f }, { 59.0, 0.95, 83, 0.74f },
+                { 66.0, 2.40, 79, 0.76f }
+            };
+            for (const Mel& m : ocMel)
+                ocarina.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            song.Tracks = {
+                std::move(violin), std::move(ocarina), std::move(cello), std::move(harpsi),
+                std::move(pizz), std::move(celesta), std::move(box), std::move(bass)
+            };
+            return song;
+        }
+
+        // Waltz 3: "Lantern Harbor (Waltz)" — Golden-hour sunset inn / seaside shop waltz (F Major, 94 BPM, 3/4, 24 bars).
+        // Completely different intimate acoustic-cinematic backing: Nylon Guitar + Grand Piano + Solo Cello + French Horn + Kalimba + Marimba + Choir Pad!
+        NoxAudio::MusicSong MakeLanternHarborSong()
+        {
+            NoxAudio::MusicSong song;
+            song.Name = "Lantern Harbor (Waltz)";
+            song.Tempo = 94.0;
+
+            NoxAudio::MusicTrack cello   = MakeConceptTrack("Solo Cello",    "Solo Cello",    -1.5f, -0.14f);
+            NoxAudio::MusicTrack horn    = MakeConceptTrack("French Horn",   "French Horn",   -1.5f,  0.14f);
+            NoxAudio::MusicTrack nylon   = MakeConceptTrack("Nylon Guitar",  "Nylon Guitar",  -2.5f, -0.32f);
+            NoxAudio::MusicTrack piano   = MakeConceptTrack("Grand Piano",   "Grand Piano",   -4.5f,  0.30f);
+            NoxAudio::MusicTrack kalimba = MakeConceptTrack("Kalimba",       "Kalimba",       -4.0f,  0.24f);
+            NoxAudio::MusicTrack marimba = MakeConceptTrack("Marimba",       "Marimba",       -4.5f, -0.28f);
+            NoxAudio::MusicTrack choir   = MakeConceptTrack("Choir Pad",     "Choir Pad",     -8.5f,  0.00f);
+            NoxAudio::MusicTrack bass    = MakeConceptTrack("Acoustic Bass", "Acoustic Bass",  1.0f,  0.00f);
+
+            struct BarChord { int32_t root; int32_t c[4]; };
+            const BarChord prog[24] = {
+                // Section A (0-7): Warm Sunset Harbor — Fmaj7, Am7, Bbmaj7, C6, Dm7, Am7, Gm7, C7
+                { 41, { 53, 57, 60, 64 } }, { 45, { 52, 55, 57, 60 } },
+                { 46, { 53, 57, 58, 62 } }, { 36, { 52, 55, 57, 60 } },
+                { 38, { 53, 57, 60, 62 } }, { 45, { 52, 55, 57, 60 } },
+                { 43, { 53, 55, 58, 62 } }, { 36, { 52, 55, 58, 60 } },
+                // Section B (8-15): Golden Horizon — Bbmaj7, C/Bb, Am7, Dm7, Gm7, C7, Fmaj7, F7
+                { 46, { 53, 57, 58, 62 } }, { 46, { 52, 55, 60, 64 } },
+                { 45, { 52, 55, 57, 60 } }, { 38, { 53, 57, 60, 62 } },
+                { 43, { 53, 55, 58, 62 } }, { 36, { 52, 55, 58, 60 } },
+                { 41, { 53, 57, 60, 64 } }, { 41, { 53, 57, 60, 63 } },
+                // Section C (16-23): Starlit Lantern Glow — Bbmaj7, C/Bb, Am7, Dm7, Gm7, Am7, Bbmaj7, C7
+                { 46, { 53, 57, 58, 62 } }, { 46, { 52, 55, 60, 64 } },
+                { 45, { 52, 55, 57, 60 } }, { 38, { 53, 57, 60, 62 } },
+                { 43, { 53, 55, 58, 62 } }, { 45, { 52, 55, 57, 60 } },
+                { 46, { 53, 57, 58, 62 } }, { 36, { 52, 55, 58, 60 } }
+            };
+
+            for (int bar = 0; bar < 24; ++bar)
+            {
+                const double b0 = bar * 3.0;
+                const BarChord& ch = prog[bar];
+
+                // Deep warm upright bass anchor
+                bass.Notes.push_back({ b0 + 0.0, 2.45, ch.root, 0.80f });
+
+                // Nylon Guitar: signature classical fingerpicked 3/4 Spanish/RPG rolling pattern!
+                const int32_t finger[6] = { ch.root + 12, ch.c[0], ch.c[1], ch.c[3], ch.c[2], ch.c[1] };
+                for (int s = 0; s < 6; ++s)
+                    nylon.Notes.push_back({ b0 + s * 0.5, 1.35, finger[s], (s == 0 ? 0.72f : 0.54f) });
+
+                // Grand Piano: warm expressive waltz chords on beat 1 + gentle upper shimmer on beat 3
+                for (int i = 0; i < 3; ++i)
+                    piano.Notes.push_back({ b0 + 0.0 + i * 0.03, 2.20, ch.c[i], 0.54f });
+                piano.Notes.push_back({ b0 + 2.0, 0.95, ch.c[3] + 12, 0.48f });
+
+                // Kalimba: gentle wooden lantern sparkles on off-beats
+                kalimba.Notes.push_back({ b0 + 1.0, 0.95, ch.c[2] + 12, 0.52f });
+                if (bar % 2 == 1)
+                    kalimba.Notes.push_back({ b0 + 2.5, 0.75, ch.c[3] + 12, 0.46f });
+
+                // Marimba: warm rosewood syncopated heartbeat entering in B & C!
+                if (bar >= 8)
+                {
+                    marimba.Notes.push_back({ b0 + 0.5, 0.55, ch.c[0] + 12, 0.54f });
+                    marimba.Notes.push_back({ b0 + 1.5, 0.55, ch.c[1] + 12, 0.50f });
+                    marimba.Notes.push_back({ b0 + 2.5, 0.55, ch.c[2] + 12, 0.52f });
+                }
+
+                // Ethereal Choir Pad blooming softly in Section C (golden-hour twilight!)
+                if (bar >= 16)
+                {
+                    for (int i = 0; i < 3; ++i)
+                        choir.Notes.push_back({ b0, 2.90, ch.c[i] + 12, 0.48f });
+                }
+            }
+
+            struct Mel { double beat; double len; int32_t key; float vel; };
+
+            // Solo Cello: soulful, tender lead melody in Section A & warm counter-duet in Section C!
+            const Mel celloMel[] = {
+                // Bars 0-3 (Fmaj7 -> Am7 -> Bbmaj7 -> C6)
+                {  0.0, 1.45, 57, 0.80f }, {  1.5, 0.45, 60, 0.76f }, {  2.0, 0.95, 64, 0.82f },
+                {  3.0, 1.90, 62, 0.80f }, {  5.0, 0.95, 60, 0.74f },
+                {  6.0, 1.45, 62, 0.82f }, {  7.5, 0.45, 60, 0.76f }, {  8.0, 0.95, 58, 0.76f },
+                {  9.0, 2.50, 57, 0.78f },
+                // Bars 4-7 (Dm7 -> Am7 -> Gm7 -> C7)
+                { 12.0, 1.45, 60, 0.80f }, { 13.5, 0.45, 62, 0.80f }, { 14.0, 0.95, 65, 0.84f },
+                { 15.0, 1.90, 64, 0.82f }, { 17.0, 0.95, 60, 0.76f },
+                { 18.0, 1.45, 62, 0.80f }, { 19.5, 0.45, 60, 0.76f }, { 20.0, 0.95, 58, 0.78f },
+                { 21.0, 2.50, 60, 0.80f },
+                // Section C singing lower duet under the French Horn!
+                { 48.0, 2.50, 58, 0.76f }, { 51.0, 2.50, 60, 0.78f },
+                { 54.0, 2.50, 64, 0.80f }, { 57.0, 2.50, 62, 0.78f },
+                { 60.0, 1.90, 58, 0.76f }, { 62.0, 0.95, 62, 0.78f },
+                { 63.0, 2.50, 60, 0.78f },
+                { 66.0, 2.50, 62, 0.80f }, { 69.0, 2.50, 60, 0.78f }
+            };
+            for (const Mel& m : celloMel)
+                cello.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            // French Horn: golden sunset horizon melody in Section B & soaring duet in Section C!
+            const Mel hornMel[] = {
+                // Bars 8-15 (Section B)
+                { 24.0, 1.45, 65, 0.80f }, { 25.5, 0.45, 69, 0.82f }, { 26.0, 0.95, 70, 0.84f },
+                { 27.0, 1.45, 67, 0.80f }, { 28.5, 0.45, 69, 0.80f }, { 29.0, 0.95, 72, 0.86f },
+                { 30.0, 1.90, 69, 0.82f }, { 32.0, 0.95, 67, 0.76f },
+                { 33.0, 2.50, 65, 0.80f },
+                { 36.0, 1.45, 67, 0.80f }, { 37.5, 0.45, 69, 0.82f }, { 38.0, 0.95, 70, 0.84f },
+                { 39.0, 1.90, 67, 0.80f }, { 41.0, 0.95, 64, 0.76f },
+                { 42.0, 2.60, 65, 0.82f }, { 45.0, 2.40, 63, 0.78f },
+                // Bars 16-23 (Section C Starlit Finale)
+                { 48.0, 1.45, 69, 0.84f }, { 49.5, 0.45, 70, 0.84f }, { 50.0, 0.95, 74, 0.88f },
+                { 51.0, 1.90, 72, 0.86f }, { 53.0, 0.95, 67, 0.80f },
+                { 54.0, 1.45, 69, 0.84f }, { 55.5, 0.45, 72, 0.86f }, { 56.0, 0.95, 70, 0.84f },
+                { 57.0, 2.50, 69, 0.82f },
+                { 60.0, 1.45, 67, 0.82f }, { 61.5, 0.45, 69, 0.82f }, { 62.0, 0.95, 70, 0.84f },
+                { 63.0, 1.90, 69, 0.82f }, { 65.0, 0.95, 67, 0.80f },
+                { 66.0, 2.55, 65, 0.84f }, { 69.0, 2.45, 64, 0.80f }
+            };
+            for (const Mel& m : hornMel)
+                horn.Notes.push_back({ m.beat, m.len, m.key, m.vel });
+
+            song.Tracks = {
+                std::move(cello), std::move(horn), std::move(nylon), std::move(piano),
+                std::move(kalimba), std::move(marimba), std::move(choir), std::move(bass)
+            };
+            return song;
+        }
     }
 
     StudioSession::StudioSession(StudioPlayer& player)
@@ -761,6 +1587,13 @@ namespace NoxStudio
     std::vector<std::string> StudioSession::DemoNames()
     {
         std::vector<std::string> names;
+        names.push_back("Hearth & Quests (Grand Waltz)");
+        names.push_back("Clockwork Aviary (Waltz)");
+        names.push_back("Lantern Harbor (Waltz)");
+        names.push_back("Cloud Lo-Fi (Original)");
+        names.push_back("Koto Skies (Original)");
+        names.push_back("Sunbeam Hybrid (Original)");
+        names.push_back("Funky Feathers (Original)");
         names.push_back("Meadow Glide (Concept)");
         names.push_back("Skyhop Arcade (Concept)");
         names.push_back("Hearth & Quests (Concept)");
@@ -773,6 +1606,68 @@ namespace NoxStudio
 
     bool StudioSession::LoadDemo(const std::string& name, std::string& outError)
     {
+        if (name == "Hearth & Quests (Grand Waltz)")
+        {
+            SetSong(MakeHearthGrandWaltzSong());
+            m_Committed = Capture();
+            m_SourceName = "Hearth & Quests (Grand Waltz)";
+            return true;
+        }
+        if (name == "Clockwork Aviary (Waltz)")
+        {
+            SetSong(MakeClockworkAviarySong());
+            m_Committed = Capture();
+            m_SourceName = "Clockwork Aviary (Waltz)";
+            return true;
+        }
+        if (name == "Lantern Harbor (Waltz)")
+        {
+            SetSong(MakeLanternHarborSong());
+            m_Committed = Capture();
+            m_SourceName = "Lantern Harbor (Waltz)";
+            return true;
+        }
+        if (name == "Cloud Lo-Fi (Original)")
+        {
+            SetSong(MakeCloudLofiSong());
+            // Warm dusty lo-fi filter on the beat so kick/snare/hats sit smoothly behind the Rhodes & Kalimba
+            AddEffect(5, "Filter");
+            SetEffectDial(5, 0, 0, 4800.0f);
+            SetEffectDial(5, 0, 1, 0.0f);
+            m_Committed = Capture();
+            m_SourceName = "Cloud Lo-Fi (original)";
+            return true;
+        }
+        if (name == "Koto Skies (Original)")
+        {
+            SetSong(MakeKotoSkiesSong());
+            AddEffect(5, "Filter");
+            SetEffectDial(5, 0, 0, 6000.0f);
+            SetEffectDial(5, 0, 1, 0.0f);
+            m_Committed = Capture();
+            m_SourceName = "Koto Skies (original)";
+            return true;
+        }
+        if (name == "Sunbeam Hybrid (Original)")
+        {
+            SetSong(MakeSunbeamHybridSong());
+            AddEffect(5, "Filter");
+            SetEffectDial(5, 0, 0, 5500.0f);
+            SetEffectDial(5, 0, 1, 0.0f);
+            m_Committed = Capture();
+            m_SourceName = "Sunbeam Hybrid (original)";
+            return true;
+        }
+        if (name == "Funky Feathers (Original)")
+        {
+            SetSong(MakeFunkyFeathersSong());
+            AddEffect(5, "Filter");
+            SetEffectDial(5, 0, 0, 5800.0f);
+            SetEffectDial(5, 0, 1, 0.0f);
+            m_Committed = Capture();
+            m_SourceName = "Funky Feathers (original)";
+            return true;
+        }
         if (name == "Meadow Glide (Concept)")
         {
             SetSong(MakeMeadowGlideSong());

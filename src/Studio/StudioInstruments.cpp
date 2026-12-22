@@ -1933,6 +1933,230 @@ namespace NoxStudio
             out = std::move(b.Graph);
         }
 
+        // 33. Solo Cello: deep, expressive bowed solo cello with warm chest resonance and velvety vibrato.
+        void BuildSoloCello(const std::vector<float>& values, const std::vector<InstrumentDial>& dials, NoxAudio::NodeGraph& out)
+        {
+            const float bright = Val(values, dials, 0);
+            const float bow = Val(values, dials, 1);
+            const float vibrato = Val(values, dials, 2);
+            const float bassDb = Val(values, dials, 3);
+            const float spaceDb = Val(values, dials, 4);
+
+            GraphBuilder b;
+            const uint32_t baseFreq = b.Parameter(NoxAudio::kInstrumentFrequency, false, 146.83f);
+            const uint32_t vel = b.Parameter(NoxAudio::kInstrumentVelocity, false, 0.85f);
+            const uint32_t on = b.Parameter(NoxAudio::kInstrumentNoteOn, true);
+            const uint32_t off = b.Parameter(NoxAudio::kInstrumentNoteOff, true);
+
+            uint32_t freq = baseFreq;
+            if (vibrato > 0.01f)
+            {
+                const float depth = vibrato * 0.011f;
+                const uint32_t lfo = b.Node("LFO", { { "Shape", int32_t(0) }, { "Frequency", 4.8f },
+                                                     { "Min", 1.0f - depth }, { "Max", 1.0f + depth } });
+                const uint32_t vf = b.Node("Multiply");
+                b.Link(baseFreq, 0, vf, 0);
+                b.Link(lfo, 0, vf, 1);
+                freq = vf;
+            }
+
+            const uint32_t bow1 = b.ScaledOsc(freq, 1.0f, Saw, 0.56f);
+            const uint32_t bow2 = b.ScaledOsc(freq, 1.0014f, Saw, 0.28f);
+            const uint32_t chest = b.ScaledOsc(freq, 1.0f, Sine, 0.44f);
+            const uint32_t sum = b.MixAudio(b.MixAudio(bow1, bow2), chest);
+
+            const uint32_t fEnv = b.Node("ADSR Envelope", { { "Attack Time", bow * 1.25f }, { "Decay Time", 0.35f },
+                                                            { "Sustain Level", 0.76f }, { "Release Time", 0.28f } });
+            b.Link(on, 0, fEnv, 0);
+            b.Link(off, 0, fEnv, 1);
+            const uint32_t cutoff = b.Node("Map Range", { { "Out Min", std::max(320.0f, bright * 0.28f) }, { "Out Max", bright } });
+            const uint32_t filter = b.Node("Ladder Filter", { { "Resonance", 0.14f }, { "Drive", 1.12f } });
+            b.Link(fEnv, 1, cutoff, 0);
+            b.Link(sum, 0, filter, 0);
+            b.Link(cutoff, 0, filter, 1);
+
+            // Cello wooden chest resonance (~210 Hz)
+            const uint32_t formant = b.Node("Biquad Filter", { { "Type", int32_t(4) }, { "Frequency", 210.0f }, { "Q", 1.5f }, { "Gain", 3.8f } });
+            b.Link(filter, 0, formant, 0);
+
+            const uint32_t env = b.Node("ADSR Envelope", { { "Attack Time", bow }, { "Decay Time", 0.28f },
+                                                           { "Sustain Level", 0.88f }, { "Release Time", 0.26f } });
+            b.Link(on, 0, env, 0);
+            b.Link(off, 0, env, 1);
+
+            const uint32_t shaped = b.Node("Multiply (Audio)");
+            b.Link(formant, 0, shaped, 0);
+            b.Link(env, 0, shaped, 1);
+            const uint32_t loud = b.Node("Gain");
+            b.Link(shaped, 0, loud, 0);
+            b.Link(vel, 0, loud, 1);
+
+            const uint32_t eq = b.Node("Parametric EQ", { { "Low Frequency", 180.0f }, { "Low Gain", bassDb },
+                                                          { "Mid Frequency", 680.0f }, { "Mid Gain", 2.4f },
+                                                          { "High Frequency", 4500.0f }, { "High Gain", -3.5f } });
+            b.Link(loud, 0, eq, 0);
+            const uint32_t level = b.ScaleAudio(eq, 0.28f);
+            b.ReverbToOutput(level, 0, level, 0, 2.4f, 0.76f, spaceDb, 0.9f);
+            out = std::move(b.Graph);
+        }
+
+        // 34. Nylon Guitar: warm classical fingerpicked nylon-string acoustic guitar with rich sound-hole resonance.
+        void BuildNylonGuitar(const std::vector<float>& values, const std::vector<InstrumentDial>& dials, NoxAudio::NodeGraph& out)
+        {
+            const float warmth = Val(values, dials, 0);
+            const float pluck = Val(values, dials, 1);
+            const float ring = Val(values, dials, 2);
+            const float bassDb = Val(values, dials, 3);
+            const float spaceDb = Val(values, dials, 4);
+
+            GraphBuilder b;
+            const uint32_t freq = b.Parameter(NoxAudio::kInstrumentFrequency, false, 293.66f);
+            const uint32_t vel = b.Parameter(NoxAudio::kInstrumentVelocity, false, 0.8f);
+            const uint32_t on = b.Parameter(NoxAudio::kInstrumentNoteOn, true);
+            b.Parameter(NoxAudio::kInstrumentNoteOff, true);
+
+            const uint32_t fund = b.ScaledOsc(freq, 1.0f, Sine, 0.58f);
+            const uint32_t tri = b.ScaledOsc(freq, 1.0f, Triangle, 0.44f);
+            const uint32_t saw = b.ScaledOsc(freq, 1.0008f, Saw, 0.26f);
+            const uint32_t sum = b.MixAudio(b.MixAudio(fund, tri), saw);
+
+            const uint32_t fEnv = b.Node("AD Envelope", { { "Attack", 0.002f }, { "Decay", pluck } });
+            const uint32_t cutoff = b.Node("Map Range", { { "Out Min", std::max(240.0f, warmth * 0.20f) }, { "Out Max", warmth } });
+            const uint32_t filter = b.Node("Ladder Filter", { { "Resonance", 0.10f } });
+            b.Link(on, 0, fEnv, 0);
+            b.Link(fEnv, 1, cutoff, 0);
+            b.Link(sum, 0, filter, 0);
+            b.Link(cutoff, 0, filter, 1);
+
+            // Classical guitar warm sound-hole air resonance (~220 Hz)
+            const uint32_t body = b.Node("Biquad Filter", { { "Type", int32_t(4) }, { "Frequency", 220.0f }, { "Q", 1.8f }, { "Gain", 3.2f } });
+            b.Link(filter, 0, body, 0);
+
+            const uint32_t env = b.Node("AD Envelope", { { "Attack", 0.003f }, { "Decay", ring } });
+            b.Link(on, 0, env, 0);
+            const uint32_t shaped = b.Node("Multiply (Audio)");
+            b.Link(body, 0, shaped, 0);
+            b.Link(env, 0, shaped, 1);
+            const uint32_t loud = b.Node("Gain");
+            b.Link(shaped, 0, loud, 0);
+            b.Link(vel, 0, loud, 1);
+
+            const uint32_t eq = b.Node("Parametric EQ", { { "Low Frequency", 180.0f }, { "Low Gain", bassDb },
+                                                          { "Mid Frequency", 760.0f }, { "Mid Gain", 1.8f },
+                                                          { "High Frequency", 5200.0f }, { "High Gain", -3.0f } });
+            b.Link(loud, 0, eq, 0);
+            const uint32_t level = b.ScaleAudio(eq, 0.31f);
+            b.ReverbToOutput(level, 0, level, 0, 1.8f, 0.68f, spaceDb, 0.85f);
+            out = std::move(b.Graph);
+        }
+
+        // 35. French Horn: noble, velvety orchestral horn with mellow bell warmth and smooth heroic swell.
+        void BuildFrenchHorn(const std::vector<float>& values, const std::vector<InstrumentDial>& dials, NoxAudio::NodeGraph& out)
+        {
+            const float warmth = Val(values, dials, 0);
+            const float swell = Val(values, dials, 1);
+            const float depth = Val(values, dials, 2);
+            const float bassDb = Val(values, dials, 3);
+            const float spaceDb = Val(values, dials, 4);
+
+            GraphBuilder b;
+            const uint32_t freq = b.Parameter(NoxAudio::kInstrumentFrequency, false, 293.66f);
+            const uint32_t vel = b.Parameter(NoxAudio::kInstrumentVelocity, false, 0.85f);
+            const uint32_t on = b.Parameter(NoxAudio::kInstrumentNoteOn, true);
+            const uint32_t off = b.Parameter(NoxAudio::kInstrumentNoteOff, true);
+
+            const uint32_t saw = b.ScaledOsc(freq, 1.0f, Saw, 0.50f);
+            const uint32_t tri = b.ScaledOsc(freq, 1.0009f, Triangle, 0.46f);
+            const uint32_t sine = b.ScaledOsc(freq, 1.0f, Sine, 0.34f);
+            const uint32_t sum = b.MixAudio(b.MixAudio(saw, tri), sine);
+
+            const uint32_t fEnv = b.Node("ADSR Envelope", { { "Attack Time", swell * 1.45f }, { "Decay Time", 0.32f },
+                                                            { "Sustain Level", 0.72f }, { "Release Time", 0.28f } });
+            b.Link(on, 0, fEnv, 0);
+            b.Link(off, 0, fEnv, 1);
+            const uint32_t cutoff = b.Node("Map Range", { { "Out Min", std::max(280.0f, warmth * 0.24f) }, { "Out Max", warmth } });
+            const uint32_t filter = b.Node("Ladder Filter", { { "Resonance", depth }, { "Drive", 1.18f } });
+            b.Link(fEnv, 1, cutoff, 0);
+            b.Link(sum, 0, filter, 0);
+            b.Link(cutoff, 0, filter, 1);
+
+            // Classic warm French horn bell formant (~420 Hz)
+            const uint32_t bell = b.Node("Biquad Filter", { { "Type", int32_t(4) }, { "Frequency", 420.0f }, { "Q", 1.4f }, { "Gain", 4.0f } });
+            b.Link(filter, 0, bell, 0);
+
+            const uint32_t env = b.Node("ADSR Envelope", { { "Attack Time", swell }, { "Decay Time", 0.25f },
+                                                           { "Sustain Level", 0.86f }, { "Release Time", 0.26f } });
+            b.Link(on, 0, env, 0);
+            b.Link(off, 0, env, 1);
+            const uint32_t shaped = b.Node("Multiply (Audio)");
+            b.Link(bell, 0, shaped, 0);
+            b.Link(env, 0, shaped, 1);
+            const uint32_t loud = b.Node("Gain");
+            b.Link(shaped, 0, loud, 0);
+            b.Link(vel, 0, loud, 1);
+
+            const uint32_t eq = b.Node("Parametric EQ", { { "Low Frequency", 200.0f }, { "Low Gain", bassDb },
+                                                          { "High Frequency", 3800.0f }, { "High Gain", -4.0f } });
+            b.Link(loud, 0, eq, 0);
+            const uint32_t level = b.ScaleAudio(eq, 0.28f);
+            b.ReverbToOutput(level, 0, level, 0, 2.8f, 0.82f, spaceDb, 0.95f);
+            out = std::move(b.Graph);
+        }
+
+        // 36. Celesta: velvety felt-hammer orchestral bell keyboard — dreamy fairy-tale sparkle for Ghibli & RPG waltzes!
+        void BuildCelesta(const std::vector<float>& values, const std::vector<InstrumentDial>& dials, NoxAudio::NodeGraph& out)
+        {
+            const float glowDb = Val(values, dials, 0);
+            const float ring = Val(values, dials, 1);
+            const float shimmer = Val(values, dials, 2);
+            const float bassDb = Val(values, dials, 3);
+            const float spaceDb = Val(values, dials, 4);
+
+            GraphBuilder b;
+            const uint32_t freq = b.Parameter(NoxAudio::kInstrumentFrequency, false, 587.33f);
+            const uint32_t vel = b.Parameter(NoxAudio::kInstrumentVelocity, false, 0.8f);
+            const uint32_t on = b.Parameter(NoxAudio::kInstrumentNoteOn, true);
+            b.Parameter(NoxAudio::kInstrumentNoteOff, true);
+
+            const uint32_t p1 = b.ScaledOsc(freq, 1.0f, Sine, 0.84f);
+            const uint32_t e1 = b.Node("AD Envelope", { { "Attack", 0.003f }, { "Decay", ring } });
+            b.Link(on, 0, e1, 0);
+            const uint32_t m1 = b.Node("Multiply (Audio)");
+            b.Link(p1, 0, m1, 0);
+            b.Link(e1, 0, m1, 1);
+
+            // Soft felt-hammer 2nd harmonic
+            const uint32_t p2 = b.ScaledOsc(freq, 2.0f, Sine, 0.30f);
+            const uint32_t e2 = b.Node("AD Envelope", { { "Attack", 0.003f }, { "Decay", ring * 0.48f } });
+            b.Link(on, 0, e2, 0);
+            const uint32_t m2 = b.Node("Multiply (Audio)");
+            b.Link(p2, 0, m2, 0);
+            b.Link(e2, 0, m2, 1);
+
+            // Gentle dreamy celesta steel-bar chime (~3.98x, velvety and non-piercing)
+            const uint32_t p3 = b.ScaledOsc(freq, 3.98f, Sine, 0.11f);
+            const uint32_t e3 = b.Node("AD Envelope", { { "Attack", 0.002f }, { "Decay", 0.18f } });
+            b.Link(on, 0, e3, 0);
+            const uint32_t m3 = b.Node("Multiply (Audio)");
+            b.Link(p3, 0, m3, 0);
+            b.Link(e3, 0, m3, 1);
+
+            const uint32_t sum = b.MixAudio(b.MixAudio(m1, m2), m3);
+            const uint32_t loud = b.Node("Gain");
+            b.Link(sum, 0, loud, 0);
+            b.Link(vel, 0, loud, 1);
+
+            const uint32_t eq = b.Node("Parametric EQ", { { "Low Frequency", 320.0f }, { "Low Gain", bassDb },
+                                                          { "High Frequency", 3200.0f }, { "High Gain", glowDb } });
+            b.Link(loud, 0, eq, 0);
+            const uint32_t level = b.ScaleAudio(eq, 0.30f);
+            const uint32_t chorus = b.Node("Chorus", { { "Rate", 0.6f }, { "Depth", 2.2f }, { "Mix", shimmer } });
+            b.Link(level, 0, chorus, 0);
+            b.Link(level, 0, chorus, 1);
+            b.ReverbToOutput(chorus, 0, chorus, 1, 2.8f, 0.84f, spaceDb, 1.0f);
+            out = std::move(b.Graph);
+        }
+
         // ---- Registry ---------------------------------------------------------------------------------------------------------
 
         using CustomBuilder = std::function<void(const std::vector<float>&, const std::vector<InstrumentDial>&, NoxAudio::NodeGraph&)>;
@@ -2033,6 +2257,16 @@ namespace NoxStudio
                       CustomDial("Space", "Space", "Chamber hall reverb", "Reverb", "dB", -40.0f, 0.0f, -13.0f) },
                     BuildHarpsichord);
 
+                addCustom("Celesta", "Keys",
+                    "Velvety felt-hammer orchestral bell piano — dreamy Ghibli & storybook fairy-tale sparkle for waltzes and hubs",
+                    "Oscillator, AD Envelope, Parametric EQ, Chorus, Reverb",
+                    { CustomDial("Glow", "Bell Glow", "Soft glassy bell shimmer brightness", "High EQ", "dB", -12.0f, 12.0f, 1.5f),
+                      CustomDial("Ring", "Ring", "How long each celesta bar rings out", "Decay", "s", 0.4f, 3.5f, 1.65f),
+                      CustomDial("Shimmer", "Shimmer", "Gentle dreamy stereo chorus", "Chorus", "%", 0.0f, 1.0f, 0.38f),
+                      CustomDial("Bass", "Warmth", "Warm wooden cabinet body", "Low Shelf", "dB", -12.0f, 15.0f, 2.0f),
+                      CustomDial("Space", "Space", "Concert hall reverb tail", "Reverb", "dB", -40.0f, 0.0f, -8.5f) },
+                    BuildCelesta);
+
                 addCustom("Church Organ", "Keys",
                     "Full pipe organ with deep sub pipes and cathedral reverb — huge for epic and dramatic songs",
                     "Oscillator, Ladder Filter, ADSR Envelope, Chorus, Reverb",
@@ -2126,6 +2360,16 @@ namespace NoxStudio
                       CustomDial("Space", "Space", "Concert hall reverb", "Reverb", "dB", -40.0f, 0.0f, -11.0f) },
                     BuildTrumpet);
 
+                addCustom("French Horn", "Brass & Wind",
+                    "Noble, velvety orchestral horn with golden mellow warmth — magical for storybook RPG waltzes & sunset horizons",
+                    "Oscillator, Ladder Filter, Biquad Filter, ADSR Envelope, Reverb",
+                    { CustomDial("Warmth", "Warmth", "Dark velvet (low) to golden heroic glow (high)", "Filter", "Hz", 600.0f, 5500.0f, 1950.0f),
+                      CustomDial("Swell", "Swell", "How smoothly each noble horn note blooms in", "Attack", "s", 0.02f, 0.65f, 0.11f),
+                      CustomDial("Depth", "Bell Depth", "Warm resonant brass bell depth", "Reso", "%", 0.0f, 0.6f, 0.14f),
+                      CustomDial("Bass", "Bass", "Rich orchestral horn fullness", "Low Shelf", "dB", -12.0f, 15.0f, 2.5f),
+                      CustomDial("Space", "Space", "Concert hall reverb", "Reverb", "dB", -40.0f, 0.0f, -9.5f) },
+                    BuildFrenchHorn);
+
                 addCustom("Ocarina", "Brass & Wind",
                     "Pure, warm clay-vessel wind melody with silky vibrato — nostalgic Zelda-style sky flights with zero harsh hiss",
                     "Oscillator, LFO, Ladder Filter, ADSR Envelope, Reverb",
@@ -2185,6 +2429,16 @@ namespace NoxStudio
                       CustomDial("Bass", "Body", "Warm wooden violin body resonance", "Low Shelf", "dB", -12.0f, 15.0f, 2.0f),
                       CustomDial("Space", "Space", "Concert hall reverb", "Reverb", "dB", -40.0f, 0.0f, -10.0f) },
                     BuildSoloViolin);
+
+                addCustom("Solo Cello", "Pad & Strings",
+                    "Deep, soulful bowed solo cello with warm wooden chest resonance — gorgeous for waltz counter-melodies and cozy RPG themes",
+                    "Oscillator, LFO, Ladder Filter, Biquad Filter, ADSR Envelope, Reverb",
+                    { CustomDial("Bright", "Tone", "Dark velvety bow (low) to singing rosin clarity (high)", "Filter", "Hz", 600.0f, 5500.0f, 2200.0f),
+                      CustomDial("Bow", "Bow Swell", "How smoothly each bowed note starts", "Attack", "s", 0.02f, 0.75f, 0.11f),
+                      CustomDial("Vibrato", "Vibrato", "Warm lyrical cello vibrato", "Vibrato", "%", 0.0f, 1.0f, 0.36f),
+                      CustomDial("Bass", "Chest Body", "Deep warm wooden cello resonance", "Low Shelf", "dB", -12.0f, 15.0f, 3.0f),
+                      CustomDial("Space", "Space", "Concert hall reverb", "Reverb", "dB", -40.0f, 0.0f, -9.5f) },
+                    BuildSoloCello);
 
                 addCustom("Choir Pad", "Pad & Strings",
                     "Ethereal RPG fantasy 'Ooh / Aah' vocal formant choir pad — magical for starry skies, temples, and epic intros",
@@ -2313,6 +2567,16 @@ namespace NoxStudio
                       CustomDial("Ring", "Ring", "How long the plucked string rings", "Decay", "s", 0.15f, 3.5f, 1.1f),
                       CustomDial("Space", "Space", "Warm room reverb", "Reverb", "dB", -40.0f, 0.0f, -14.0f) },
                     BuildAcousticPluck);
+
+                addCustom("Nylon Guitar", "Pluck & Bell",
+                    "Warm classical fingerpicked nylon-string acoustic guitar with rich sound-hole resonance — timeless for RPG villages & cozy waltzes",
+                    "Oscillator, Ladder Filter, Biquad Filter, AD Envelope, Parametric EQ, Reverb",
+                    { CustomDial("Warmth", "Warmth", "Silky mellow nylon (low) to crisp fingerpicked tone (high)", "Filter", "Hz", 600.0f, 6500.0f, 2400.0f),
+                      CustomDial("Pluck", "Pluck Snap", "Length of the finger-pluck brightness transient", "Env Decay", "s", 0.03f, 0.45f, 0.14f),
+                      CustomDial("Ring", "Ring", "How long the classical nylon strings ring", "Decay", "s", 0.25f, 3.2f, 1.35f),
+                      CustomDial("Bass", "Wood Body", "Warm hollow sound-hole body resonance", "Low Shelf", "dB", -12.0f, 15.0f, 2.5f),
+                      CustomDial("Space", "Space", "Intimate room reverb", "Reverb", "dB", -40.0f, 0.0f, -12.0f) },
+                    BuildNylonGuitar);
 
                 addBuiltIn("Glass Bell", "Pluck & Bell",
                     "Pure struck glass bar with four shimmering sine modes and reverb",
