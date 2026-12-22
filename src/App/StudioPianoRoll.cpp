@@ -314,6 +314,8 @@ namespace NoxStudio
 
     bool PianoRollView::OnPointerDown(const NoxUI::UIPointerEvent& e)
     {
+        if (OnPressed)
+            OnPressed();
         if (m_Track < 0 || static_cast<size_t>(m_Track) >= m_Session.TrackCount())
             return false;
         SyncFromSession();

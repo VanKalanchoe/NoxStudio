@@ -40,6 +40,7 @@ namespace NoxStudio
         // The grid in beats (quarter notes): 4 a bar, 1 a quarter, 0.25 a sixteenth; 0 for none.
         double GridBeats = 0.25;
         std::function<void(const std::string& what)> OnEdited;
+        std::function<void()> OnPressed; // (a click in it: Delete is for its notes again)
 
         // The keys above; true when it was one of them.
         bool HandleKey(int uiKey, uint16_t mods);

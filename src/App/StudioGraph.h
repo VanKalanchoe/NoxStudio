@@ -4,9 +4,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "StudioDial.h"
 #include "Studio/StudioPlayer.h"
 #include "Studio/StudioSession.h"
 
@@ -19,7 +21,10 @@ namespace NoxStudio
     // the open song: every value on them is the session's (dials) or the player's (gain, mute, solo), heard as it is changed.
     //
     // Drag a node's header or body to move it, the empty canvas to pan; the wheel zooms around the pointer. Click a node to select it
-    // (the panel under the graph then shows it). Dials: drag up / down, Shift for finer steps, Ctrl+click for the instrument's value.
+    // (the panel under the graph then shows it). Dials: drag up or right for more, down or left for less (DialTurn: it keeps turning while
+    // the hand goes on, also in a circle), Shift for finer steps, Ctrl+click for the instrument's value.
+    // Lines: click one to select it, Delete (or right-click > Delete Line, or Alt+click) deletes it; dragging from an empty pin to the
+    // other end's connects it again.
     // Instrument nodes: Voices - / + (Ctrl+click: 8), Mode Poly / Mono / Legato (click one).
     // Sliders: drag, Shift for finer steps, Ctrl+click for 0 dB.
     class StudioGraphView final : public NoxUI::UIElement
@@ -58,6 +63,13 @@ namespace NoxStudio
         std::function<void(size_t track, size_t effectIndex)> OnEffectBypassed;
         // A finished change on the Mixer node (a slider let go, Ctrl+click 0 dB, Mute): one undo step.
         std::function<void(const std::string& what)> OnMixCommitted;
+        // A line was deleted / connected again; a line was right-clicked (it is selected now).
+        std::function<void(const StudioSession::Line& line, bool cut)> OnLineChanged;
+        std::function<void(const StudioSession::Line& line, NoxUI::UIVec2 position)> OnLineMenu;
+
+        bool HasSelectedLine() const { return m_SelectedLine.has_value(); }
+        void ClearSelectedLine() { m_SelectedLine.reset(); }
+        bool DeleteSelectedLine(); // false: none is selected
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
         std::function<float(size_t track)> TrackLevel;
         // Bumped by the window when values change outside the graph (the panel's dials, the mixer card's faders).
@@ -91,7 +103,7 @@ namespace NoxStudio
             int NodeIndex = -1;
             int Index = -1; // the dial, or the mixer input (= track)
         };
-        enum class Drag : uint8_t { None, Pan, MoveNode, Dial, Slider };
+        enum class Drag : uint8_t { None, Pan, MoveNode, Dial, Slider, Line };
 
         float NodeWidth(const Node& node) const;
         float NodeHeight(const Node& node) const;
@@ -103,6 +115,19 @@ namespace NoxStudio
         NoxUI::UIVec2 PinPosition(int nodeIndex, bool input, int row) const;
         // The dial `index` of an instrument or effect node and its value; nullptr: there is none.
         const InstrumentDial* DialAt(const Node& node, int index, float& outValue) const;
+        // A line of the graph as it was last drawn (also the deleted ones, which are not drawn).
+        struct Wire
+        {
+            StudioSession::Line Line;
+            NoxUI::UIVec2 From, To;
+            uint8_t Pin = 0;
+            bool Cut = false;
+        };
+        void CollectWires();
+        std::optional<StudioSession::Line> WireAt(NoxUI::UIVec2 position) const;
+        // The deleted line that dropping the dragged end at `position` connects again (its index in m_Wires; -1: none).
+        int DropTarget(NoxUI::UIVec2 position) const;
+        void CutLine(const StudioSession::Line& line);
         void SetSliderFromX(size_t track, float x, bool fine, float dx);
 
         StudioSession& m_Session;
@@ -119,7 +144,13 @@ namespace NoxStudio
         Drag m_Drag = Drag::None;
         int m_DragNode = -1;
         int m_DragIndex = -1;
-        float m_DragUnit = 0.0f; // (the dial's turn while it is dragged)
+        DialTurn m_DialTurn;
+        std::vector<Wire> m_Wires;
+        std::optional<StudioSession::Line> m_SelectedLine, m_HoveredLine;
+        NoxUI::UIVec2 m_LineStart{ 0.0f, 0.0f }; // Drag::Line: the empty pin it starts at
+        bool m_LineFromOutput = true;            // ... which is an output
+        NoxUI::UIVec2 m_Press{ 0.0f, 0.0f };
+        int m_PressButton = 0;
         NoxUI::UIVec2 m_LastPointer{ 0.0f, 0.0f };
 
         // What the paint shows that changes outside events (for the state hash): lights, mix, the session's values.

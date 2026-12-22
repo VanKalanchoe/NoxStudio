@@ -7,6 +7,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <thread>
 
 #include <NoxAudio/AudioGraph.h>
 #include <NoxAudio/SongFile.h>
@@ -2050,7 +2051,7 @@ namespace NoxStudio
         TrackMix& mix = m_Player.Track(static_cast<uint32_t>(track));
         mix.Gain.store(DbToGain(t.GainDb));
         mix.Pan.store(t.Pan);
-        mix.Mute.store(t.Mute);
+        mix.Mute.store(!t.Heard());
         Touch();
     }
 
@@ -2058,6 +2059,7 @@ namespace NoxStudio
     {
         for (size_t t = 0; t < m_Song.Tracks.size(); ++t)
             ApplyMix(t);
+        m_Player.SetOutputs(!m_Song.LeftCut, !m_Song.RightCut);
         SetMasterDb(m_Song.VolumeDb);
         m_Player.SetSoftLimit(m_Song.SoftLimit);
         m_Player.SetLoop(m_Song.Loop);
@@ -2285,6 +2287,51 @@ namespace NoxStudio
         ++m_EditRevision;
     }
 
+    bool StudioSession::IsLineCut(const Line& line) const
+    {
+        if (line.Kind == LineKind::OutputLeft || line.Kind == LineKind::OutputRight)
+            return line.Kind == LineKind::OutputLeft ? m_Song.LeftCut : m_Song.RightCut;
+        if (line.Track < 0 || static_cast<size_t>(line.Track) >= m_Song.Tracks.size())
+            return false;
+        const NoxAudio::MusicTrack& track = m_Song.Tracks[static_cast<size_t>(line.Track)];
+        switch (line.Kind)
+        {
+        case LineKind::Play: return track.PlayCut;
+        case LineKind::Notes: return track.NotesCut;
+        case LineKind::Out: return track.OutCut;
+        default: return line.Effect >= 0 && static_cast<size_t>(line.Effect) < track.Effects.size() && track.Effects[static_cast<size_t>(line.Effect)].Cut;
+        }
+    }
+
+    void StudioSession::SetLineCut(const Line& line, bool cut)
+    {
+        if (IsLineCut(line) == cut)
+            return;
+        if (line.Kind == LineKind::OutputLeft || line.Kind == LineKind::OutputRight)
+        {
+            (line.Kind == LineKind::OutputLeft ? m_Song.LeftCut : m_Song.RightCut) = cut;
+            m_Player.SetOutputs(!m_Song.LeftCut, !m_Song.RightCut);
+            Touch();
+        }
+        else if (line.Track >= 0 && static_cast<size_t>(line.Track) < m_Song.Tracks.size())
+        {
+            NoxAudio::MusicTrack& track = m_Song.Tracks[static_cast<size_t>(line.Track)];
+            switch (line.Kind)
+            {
+            case LineKind::Play: track.PlayCut = cut; break;
+            case LineKind::Notes: track.NotesCut = cut; break;
+            case LineKind::Out: track.OutCut = cut; break;
+            default:
+                if (line.Effect < 0 || static_cast<size_t>(line.Effect) >= track.Effects.size())
+                    return;
+                track.Effects[static_cast<size_t>(line.Effect)].Cut = cut;
+                break;
+            }
+            ApplyMix(static_cast<size_t>(line.Track));
+        }
+        ++m_EditRevision;
+    }
+
     void StudioSession::PreviewNote(size_t track, int32_t key, float velocity)
     {
         if (track >= m_Song.Tracks.size())
@@ -2294,7 +2341,9 @@ namespace NoxStudio
         one.Folder = m_Song.Folder;
         NoxAudio::MusicTrack t = m_Song.Tracks[track];
         t.Notes = { { 0.0, 0.65, std::clamp(key, 0, 127), std::clamp(velocity, 0.1f, 1.0f) } };
-        t.Mute = false;
+        t.Mute = t.PlayCut = t.NotesCut = t.OutCut = false;
+        for (NoxAudio::MusicEffect& effect : t.Effects)
+            effect.Cut = false;
         one.Tracks.push_back(std::move(t));
         NoxAudio::MusicRenderSettings settings;
         settings.SampleRate = static_cast<float>(m_Player.SampleRate());
@@ -2393,12 +2442,15 @@ namespace NoxStudio
         NoxAudio::MusicSong rest = m_Song;
         for (NoxAudio::MusicTrack& track : rest.Tracks)
         {
+            track.Mute = !track.Heard();
+            track.PlayCut = track.NotesCut = track.OutCut = false;
             track.Notes.clear();
             track.Dials.clear();
             track.Effects.clear();
             if (!mixed) // (heard at once, without a new mix)
                 track.GainDb = track.Pan = 0.0f;
         }
+        rest.LeftCut = rest.RightCut = false; // (the player's)
         if (!mixed)
             rest.VolumeDb = 0.0f;
         std::string key = NoxAudio::SongText(rest);
@@ -2428,7 +2480,80 @@ namespace NoxStudio
             job.Solo.push_back(t < StudioPlayer::kMaxTracks && m_Player.Track(static_cast<uint32_t>(t)).Solo.load());
         }
         job.SampleRate = static_cast<float>(m_Player.SampleRate());
+        job.Tracks = m_TracksRevision;
+        job.SameTempo = m_StemTempo == job.Song.Tempo;
         return job;
+    }
+
+    StudioSession::PreviewOutput StudioSession::ExecutePreviewJob(const RenderJob& job, uint64_t playhead, double seconds)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        PreviewOutput out;
+        out.Generation = job.Generation;
+        out.Tracks = job.Tracks;
+        if (!job.SameTempo)
+            return out; // (every note is somewhere else: the whole song first)
+        NoxAudio::MusicSong song = job.Song;
+        song.Loop = false;
+        const uint64_t rate = static_cast<uint64_t>(job.SampleRate);
+        const uint64_t from = playhead > rate ? playhead - rate : 0; // (what still rings from before, and the effects' echoes of it)
+        const uint64_t to = playhead + static_cast<uint64_t>(seconds * job.SampleRate);
+        const auto cancelled = [&job]() { return job.Cancel && job.Cancel->load(std::memory_order_relaxed); };
+        for (size_t t : job.DirtyTracks)
+        {
+            if (!job.Stems[t])
+                continue;
+            NoxAudio::MusicRenderSettings settings;
+            settings.SampleRate = job.SampleRate;
+            settings.MaxTailSeconds = 1.5f;
+            settings.OnlyTrack = static_cast<int32_t>(t);
+            settings.UnityTrackMix = settings.VoicesOnly = true;
+            settings.FromFrame = std::max<uint64_t>(1, from);
+            settings.ToFrame = to;
+            settings.Cancel = job.Cancel;
+            NoxAudio::MusicRenderResult result;
+            std::string error;
+            std::vector<std::string> warnings;
+            if (!NoxAudio::RenderSong(song, settings, result, error))
+                continue; // (the whole render reports it)
+            std::vector<float>& audio = result.Interleaved;
+            const uint64_t first = std::min(result.FirstFrame, playhead);
+            audio.resize(static_cast<size_t>(to - first) * 2, 0.0f);
+            if (cancelled() || !NoxAudio::RenderTrackEffects(song, t, job.SampleRate, static_cast<size_t>(to - first), audio, warnings, error))
+                continue;
+            const std::vector<float>& before = job.Stems[t]->Interleaved;
+            auto stem = std::make_shared<Stem>();
+            stem->Interleaved.reserve(std::max(before.size(), static_cast<size_t>(to) * 2));
+            stem->Interleaved = before;
+            stem->Interleaved.resize(std::max(before.size(), static_cast<size_t>(to) * 2), 0.0f);
+            const uint64_t blend = std::min<uint64_t>(rate / 100, (to - playhead) / 2);
+            for (uint64_t frame = playhead; frame < to; ++frame)
+            {
+                const uint64_t edge = std::min(frame - playhead, to - 1 - frame);
+                const float fresh = edge < blend ? static_cast<float>(edge) / static_cast<float>(blend) : 1.0f;
+                for (uint64_t side = 0; side < 2; ++side)
+                {
+                    float& sample = stem->Interleaved[frame * 2 + side];
+                    sample += (audio[(frame - first) * 2 + side] - sample) * fresh;
+                }
+            }
+            out.Stems.emplace_back(t, std::move(stem));
+        }
+        out.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        return out;
+    }
+
+    bool StudioSession::ApplyPreviewOutput(PreviewOutput&& out)
+    {
+        if (out.Tracks != m_TracksRevision || out.Stems.empty())
+            return false;
+        for (auto& [track, stem] : out.Stems)
+        {
+            m_Stems[track] = std::move(stem);
+            m_StemKeys[track].clear(); // (part old, part new: the whole track is still to be rendered, whatever its dials are then)
+        }
+        m_Player.SetStems(m_Stems, m_LengthFrames, std::max<uint64_t>(1, BeatsToFrames(LoopBeats())), m_Extras);
+        return true;
     }
 
     StudioSession::RenderOutput StudioSession::ExecuteRenderJob(const RenderJob& job)
@@ -2460,6 +2585,8 @@ namespace NoxStudio
             settings.MaxTailSeconds = NoxAudio::kSongTailSeconds;
             settings.OnlyTrack = static_cast<int32_t>(t);
             settings.UnityTrackMix = settings.VoicesOnly = true;
+            settings.Threads = std::max(1u, std::thread::hardware_concurrency() / static_cast<uint32_t>(std::max<size_t>(1, job.DirtyTracks.size())));
+            settings.Cancel = job.Cancel;
             NoxAudio::MusicRenderResult result;
             if (!NoxAudio::RenderSong(song, settings, result, track.Problem))
             {
@@ -2499,6 +2626,11 @@ namespace NoxStudio
             for (std::string& warning : track.Warnings)
                 out.Warnings.push_back(std::move(warning));
         }
+        if (job.Cancel && job.Cancel->load())
+        {
+            out.Cancelled = true;
+            return out;
+        }
         for (const std::shared_ptr<const Stem>& stem : out.Stems)
             if (stem)
                 out.LengthFrames = std::max(out.LengthFrames, stem->Frames());
@@ -2528,7 +2660,7 @@ namespace NoxStudio
                 std::string error;
                 const bool ok = NoxAudio::MixTracks(mixed, [&](size_t t) -> const std::vector<float>*
                 {
-                    const bool heard = !song.Tracks[t].Mute && (!solo || job.Solo[t]) && out.Stems[t];
+                    const bool heard = song.Tracks[t].Heard() && (!solo || job.Solo[t]) && out.Stems[t];
                     return heard ? &out.Stems[t]->Interleaved : nullptr;
                 }, settings, result, error);
                 if (!ok)
@@ -2558,7 +2690,7 @@ namespace NoxStudio
                 for (size_t t = 0; t < song.Tracks.size(); ++t)
                 {
                     const NoxAudio::MusicTrack& track = song.Tracks[t];
-                    if (track.Mute || (anySolo && !job.Solo[t]) || !out.Stems[t])
+                    if (!track.Heard() || (anySolo && !job.Solo[t]) || !out.Stems[t])
                         continue;
                     float left = 1.0f, right = 1.0f;
                     PanGains(track.Pan, left, right);
@@ -2585,7 +2717,7 @@ namespace NoxStudio
 
     bool StudioSession::ApplyRenderOutput(RenderOutput&& out, uint64_t expectedGeneration)
     {
-        if (out.Generation != expectedGeneration || out.Stems.size() != m_Song.Tracks.size())
+        if (out.Cancelled || out.Generation != expectedGeneration || out.Stems.size() != m_Song.Tracks.size())
             return false;
         const double beat = FramesToBeats(m_Player.Position());
         const bool otherTempo = m_StemTempo > 0.0 && m_StemTempo != out.Tempo;

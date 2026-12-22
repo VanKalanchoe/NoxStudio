@@ -3,9 +3,11 @@
 #include <NoxAudio/AudioDSP.h>
 #include <NoxAudio/Music.h>
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "StudioInstruments.h"
@@ -85,6 +87,19 @@ namespace NoxStudio
         void SetEffectDial(size_t track, size_t effectIndex, size_t dial, float value);
         void SetEffectBypass(size_t track, size_t effectIndex, bool bypass);
 
+        // The lines of the song's graph. A deleted one is kept in the song: its track (or that side of the output) is silent until the
+        // line is connected again.
+        enum class LineKind : uint8_t { Play, Notes, Out, EffectOut, OutputLeft, OutputRight };
+        struct Line
+        {
+            LineKind Kind = LineKind::Play;
+            int Track = -1;  // -1: OutputLeft / OutputRight
+            int Effect = -1; // EffectOut: the effect it comes from
+            bool operator==(const Line&) const = default;
+        };
+        bool IsLineCut(const Line& line) const;
+        void SetLineCut(const Line& line, bool cut);
+
         // Auditions a single note live through the player using the track's current instrument, dials, and effects.
         void PreviewNote(size_t track, int32_t key, float velocity = 0.8f);
 
@@ -105,6 +120,18 @@ namespace NoxStudio
             std::string MixKey;
             std::vector<bool> Solo;
             float SampleRate = 48000.0f;
+            uint64_t Tracks = 0;      // (TracksRevision)
+            bool SameTempo = false;   // as the stems that are heard now
+            const std::atomic<bool>* Cancel = nullptr;
+        };
+        // What a change sounds like from the playhead on, before the whole song is rendered: the changed tracks' stems with a few seconds
+        // of the new sound in them.
+        struct PreviewOutput
+        {
+            uint64_t Generation = 0;
+            uint64_t Tracks = 0;
+            std::vector<std::pair<size_t, std::shared_ptr<const Stem>>> Stems;
+            double Seconds = 0.0;
         };
         struct RenderOutput
         {
@@ -120,8 +147,11 @@ namespace NoxStudio
             float SongGainDb = 0.0f;
             double Tempo = 120.0;
             double Seconds = 0.0;
+            bool Cancelled = false;
         };
         RenderJob PrepareRenderJob(uint64_t generation) const;
+        static PreviewOutput ExecutePreviewJob(const RenderJob& job, uint64_t playhead, double seconds);
+        bool ApplyPreviewOutput(PreviewOutput&& out);
         static RenderOutput ExecuteRenderJob(const RenderJob& job);
         bool ApplyRenderOutput(RenderOutput&& out, uint64_t expectedGeneration);
 

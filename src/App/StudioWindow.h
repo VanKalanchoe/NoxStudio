@@ -3,6 +3,7 @@
 #include <NoxUI/NoxUI.h>
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -108,7 +109,7 @@ namespace NoxStudio
         void ToggleLoop();
         void RebuildTrackPills();
         void SongChanged(const std::string& what, double renderSeconds, bool renderingAsync = false);
-        void StartAsyncRender(const std::string& what, bool songSummary);
+        void StartAsyncRender(const std::string& what, bool songSummary, bool moving = false);
         void PollAsyncRender();
         void SetInstrument(size_t track, const std::string& instrument);
         void RenderChanged(const std::string& what, bool force = false);
@@ -151,13 +152,19 @@ namespace NoxStudio
             std::mutex Mutex;
             std::condition_variable Cv;
             std::optional<StudioSession::RenderJob> NextJob;
+            bool NextMoving = false; // (it comes from a dial that is still being turned: another one follows soon)
+            std::optional<StudioSession::PreviewOutput> Preview;
             std::optional<StudioSession::RenderOutput> Completed;
+            std::atomic<bool> Cancel{ false }; // the whole song that is being rendered is out of date: a newer job waits
+            double PreviewSeconds = 1.5;       // (longer than the whole song takes to render)
             bool Busy = false;
             bool Stop = false;
             std::thread Thread;
         };
         std::unique_ptr<RenderWorker> m_RenderWorker;
         uint64_t m_RenderGeneration = 0;
+        StudioSession::RenderJob m_LastJob; // (its Keys and MixKey: what is being rendered)
+        bool m_DialMoved = false;
         std::string m_PendingRenderWhat;
         bool m_PendingSongSummary = false;
         bool m_PlayWhenReady = false;

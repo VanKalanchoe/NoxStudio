@@ -86,6 +86,7 @@ if(NOXSTUDIO_BUILD_APP)
         src/main.cpp
         src/App/StudioWindow.h
         src/App/StudioWindow.cpp
+        src/App/StudioDial.h
         src/App/StudioGraph.h
         src/App/StudioGraph.cpp
         src/App/StudioPanels.h

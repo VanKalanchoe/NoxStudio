@@ -14,14 +14,20 @@ plan's concept D (Noxiouse `docs/Music_Studio_Plan_2026-12.md`):
   chords play) -> the track's **instrument** node (Flute, Square Lead, ... with **Voices** -/+ (how many notes sound at once, 1-32,
   8 by default; Ctrl+click 8) and **Mode** Poly / Mono / Legato, up to four dials and a light that glows while it sounds) -> the **Mixer** node (a dB slider, M and S per
   track, as the Volume, Mute and Solo of NoxAudio's Mixer node; the slider's bottom, -80 dB, shows -inf dB and is silent) -> **Output**. Wheel: zoom; drag the empty canvas (or with the right / middle button): pan; drag a node: move it;
-  dials: drag up / down, Shift finer, Ctrl+click back to the instrument's value; the arrow in a header folds the node.
+  the arrow in a header folds the node.
+- **Dials**: press one and move up or right for more, down or left for less. It keeps turning while your hand goes on, also when it
+  drifts to the side or goes round in a circle; move back to turn it back. Shift: finer, Ctrl+click: the instrument's value. While the
+  song plays you hear it as you turn: about 0.1 - 0.2 s later for the instruments measured, longer when the computer is busy.
+- **Lines**: click a line to select it, Delete deletes it (or right-click it > Delete Line, or Alt+click it). A track with a deleted
+  line is silent; without Out Left or Out Right that side is. Drag from one empty pin to the other to connect it again. A line goes
+  back to where it was: tracks and effects cannot be wired in another order. Deleted lines are saved with the song and exported.
 - **The panel of the node you clicked** (under the graph): a Note Clip shows its **Piano Roll** to edit its notes (below); an instrument shows its **dials, big** (the same values), an Instrument drop-down
-  and a reset button. A dial change renders that track again when you let go.
+  and a reset button.
 - **Instruments** (bottom left): the built-in instruments, how each makes sound, its nodes and dials; click a row to play the
   track you selected with it.
 - The borders between the graph, its panel and the bottom row can be dragged.
 - **Undo / Redo** (as Unreal's transactions: one step per finished change -- a drag let go, a click, a typed value): notes,
-  dials, instrument, Voices, Mode, tempo, gain, pan, mute, added and deleted tracks; up to 200 steps. Solo is not undone (it is how you listen).
+  dials, instrument, Voices, Mode, tempo, gain, pan, mute, lines, added and deleted tracks; up to 200 steps. Solo is not undone (it is how you listen).
   Opening a song or New Song starts a new history.
 
 ### Piano Roll
@@ -49,7 +55,7 @@ in `be09025`), presets and the flute drawing, own instruments, the engine's `.na
 
 A song is a `.nsong` file: NoxAudio's text format, the same file `noxsound` builds and the games' music is written in. It holds the
 notes, tempo, instruments with their dials, effects (dials, bypass), samples (their path from the song's folder), volume, pan, mute,
-voices, layers, loop, swing and sends. Solo is not in it: it is how you listen.
+deleted lines (`Cut`), voices, layers, loop, swing and sends. Solo is not in it: it is how you listen.
 
 - The title shows `*` while something is not saved. New Song, Open, a demo and closing the window ask *Save changes?* first.
 - Saving writes a new file, reads it back, then puts it in the old one's place; the old one is kept beside it as `.nsong.bak`. A file
@@ -67,7 +73,8 @@ voices, layers, loop, swing and sends. Solo is not in it: it is how you listen.
 Each track is rendered once into a stereo *stem* with NoxAudio's `RenderSong` (`OnlyTrack`, `UnityTrackMix`: the track alone,
 at unity gain and centre, with the same voices as in the whole song). The player (`src/Studio/StudioPlayer`) mixes the stems
 on the audio device's thread with each track's gain, pan, mute and solo, so those are heard at once; a new instrument or tempo
-renders the stems again. A dial sets an input pin of the instrument's graph (e.g. the Flute node's Breath Noise); the track is
+renders the stems again. While the song plays, a change is first rendered from the playhead on (a few seconds of the changed tracks,
+`ExecutePreviewJob`), then the whole song, and the player goes over to the new stems in 12 ms. A dial sets an input pin of the instrument's graph (e.g. the Flute node's Breath Noise); the track is
 rendered with that graph, so what the dial does is what NoxAudio plays. Every note is its own voice of the instrument, so chords
 play; the track's Voices limit how many sound at once (ringing release tails count): a note over it takes a voice over as
 NoxAudio's Instrument node does (the voice playing the same key, else the oldest released one, else the oldest that is not the
@@ -94,6 +101,7 @@ autosaves there instead of `%APPDATA%\NoxStudio`).
 | `src/main.cpp` | Window (SDL3), GPU (NoxRHI + NoxUI's backend), audio device, file dialogs, drag and drop |
 | `src/App/StudioWindow.*` | The window's UI: menu, the graph card and its panel, Instruments, the questions before a song is lost, status line |
 | `src/App/StudioGraph.*` | The song's graph: nodes, wires, dials, the Mixer node's sliders; pan, zoom, select |
+| `src/App/StudioDial.h` | How the pointer turns a dial |
 | `src/App/StudioPianoRoll.*` | The Piano Roll: note editing, grid, velocity lane, view |
 | `src/App/StudioPanels.*` | The mixer's vertical dB fader |
 | `src/Studio/StudioPlayer.*` | Audio device (miniaudio), stems, gain / pan / mute / solo, loop, meters |

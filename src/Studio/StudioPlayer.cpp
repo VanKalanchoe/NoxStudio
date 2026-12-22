@@ -131,9 +131,8 @@ namespace NoxStudio
         auto set = std::make_shared<StemSet>();
         set->Stems = std::move(stems);
         set->Extras = std::move(extras);
-        // The set before the last one cannot be in use any more: the callback loads the pointer once per period.
-        if (m_Retired.size() > 1)
-            m_Retired.erase(m_Retired.begin(), m_Retired.end() - 1);
+        // A replaced set that only this list still holds is in nobody's use any more.
+        std::erase_if(m_Retired, [](const std::shared_ptr<const StemSet>& old) { return old.use_count() == 1; });
         m_Retired.push_back(m_Stems.exchange(std::move(set)));
         m_LengthFrames.store(lengthFrames);
         m_LoopEnd.store(std::max<uint64_t>(1, loopEndFrames));
@@ -171,8 +170,13 @@ namespace NoxStudio
 
     void StudioPlayer::Mix(float* out, uint64_t position, uint32_t frames, bool measure)
     {
+        MixSet(*m_Stems.load(), out, position, frames, measure);
+    }
+
+    void StudioPlayer::MixSet(const StemSet& mixed, float* out, uint64_t position, uint32_t frames, bool measure)
+    {
         std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
-        const std::shared_ptr<const StemSet> set = m_Stems.load();
+        const StemSet* set = &mixed;
         bool anySolo = false;
         for (size_t t = 0; t < set->Stems.size() && t < kMaxTracks; ++t)
             anySolo = anySolo || m_Tracks[t].Solo.load(std::memory_order_relaxed);
@@ -223,14 +227,15 @@ namespace NoxStudio
 
         const float master = m_MasterGain.load(std::memory_order_relaxed);
         const bool softLimit = m_SoftLimit.load(std::memory_order_relaxed);
+        const bool heardLeft = m_Left.load(std::memory_order_relaxed), heardRight = m_Right.load(std::memory_order_relaxed);
         float peakLeft = 0.0f, peakRight = 0.0f;
         double sumLeft = 0.0, sumRight = 0.0;
         for (uint32_t i = 0; i < frames; ++i)
         {
             float& l = out[i * 2];
             float& r = out[i * 2 + 1];
-            l = Finish(l * master, softLimit);
-            r = Finish(r * master, softLimit);
+            l = heardLeft ? Finish(l * master, softLimit) : 0.0f;
+            r = heardRight ? Finish(r * master, softLimit) : 0.0f;
             if (measure)
             {
                 peakLeft = std::max(peakLeft, std::fabs(l));
@@ -255,9 +260,13 @@ namespace NoxStudio
         if (!m_Playing.load(std::memory_order_relaxed))
         {
             std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
+            m_Heard = m_Stems.load(); // (starts with the newest sound, nothing to go over from)
+            m_From.reset();
+            m_SwapLeft = 0;
         }
         else
         {
+            const uint32_t swapFrames = std::max(1u, static_cast<uint32_t>(kSwapSeconds * static_cast<float>(m_SampleRate)));
             uint32_t done = 0;
             while (done < frames)
             {
@@ -277,7 +286,29 @@ namespace NoxStudio
                     position = 0;
                 }
                 const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>({ frames - done, kChunkFrames, end - position }));
-                Mix(out + static_cast<size_t>(done) * 2, position, chunk, true);
+                if (m_SwapLeft == 0)
+                {
+                    m_From.reset();
+                    if (std::shared_ptr<const StemSet> newest = m_Stems.load(); newest != m_Heard)
+                    {
+                        m_From = std::move(m_Heard);
+                        m_Heard = std::move(newest);
+                        m_SwapLeft = m_From ? swapFrames : 0;
+                    }
+                }
+                float* target = out + static_cast<size_t>(done) * 2;
+                MixSet(*m_Heard, target, position, chunk, true);
+                if (m_SwapLeft > 0)
+                {
+                    float before[kChunkFrames * 2];
+                    MixSet(*m_From, before, position, chunk, false);
+                    for (uint32_t i = 0; i < chunk && m_SwapLeft > 0; ++i, --m_SwapLeft)
+                    {
+                        const float old = static_cast<float>(m_SwapLeft) / static_cast<float>(swapFrames);
+                        target[i * 2] += (before[i * 2] - target[i * 2]) * old;
+                        target[i * 2 + 1] += (before[i * 2 + 1] - target[i * 2 + 1]) * old;
+                    }
+                }
                 done += chunk;
                 // Advance unless the UI thread moved the playhead meanwhile (a Seek wins).
                 uint64_t expected = loaded;

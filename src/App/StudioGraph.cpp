@@ -125,6 +125,31 @@ namespace NoxStudio
             }
         }
 
+        float WireBend(NoxUI::UIVec2 a, NoxUI::UIVec2 b, float zoom) { return std::max(30.0f * zoom, (b.x - a.x) * 0.5f); }
+
+        float Distance(NoxUI::UIVec2 a, NoxUI::UIVec2 b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+        // How far a point is from the curve WireBend draws.
+        float WireDistance(NoxUI::UIVec2 p, NoxUI::UIVec2 a, NoxUI::UIVec2 b, float zoom)
+        {
+            const float dx = WireBend(a, b, zoom);
+            float nearest = 1.0e9f;
+            NoxUI::UIVec2 before = a;
+            constexpr int kSteps = 48;
+            for (int i = 1; i <= kSteps; ++i)
+            {
+                const float t = static_cast<float>(i) / kSteps, u = 1.0f - t;
+                const float w0 = u * u * u, w1 = 3.0f * u * u * t, w2 = 3.0f * u * t * t, w3 = t * t * t;
+                const NoxUI::UIVec2 at{ w0 * a.x + w1 * (a.x + dx) + w2 * (b.x - dx) + w3 * b.x, (w0 + w1) * a.y + (w2 + w3) * b.y };
+                const NoxUI::UIVec2 way = at - before;
+                const float length = way.x * way.x + way.y * way.y;
+                const float along = length > 0.0f ? std::clamp(((p.x - before.x) * way.x + (p.y - before.y) * way.y) / length, 0.0f, 1.0f) : 0.0f;
+                nearest = std::min(nearest, Distance(p, before + way * along));
+                before = at;
+            }
+            return nearest;
+        }
+
         void CenteredText(NoxUI::UIDrawList& d, const std::string& text, const Ref<NoxUI::UIFont>& font, float size, NoxUI::UIVec2 center,
                           float top, glm::vec4 color)
         {
@@ -417,6 +442,7 @@ namespace NoxStudio
             const NoxAudio::MusicTrack& track = m_Session.Track(t);
             mix(static_cast<uint64_t>(std::llround(track.GainDb * 1000.0f)));
             mix(track.Mute ? 3 : 5);
+            mix(track.Heard() ? 17 : 19);
             mix(m_Player.Track(static_cast<uint32_t>(t)).Solo.load() ? 7 : 11);
             mix(std::hash<std::string>{}(track.Instrument));
             mix(static_cast<uint64_t>(track.Voices) * 13 + static_cast<uint64_t>(track.Mode));
@@ -432,6 +458,11 @@ namespace NoxStudio
             h(node.Position.x, node.Position.y, node.Collapsed);
         for (uint8_t light : m_Lights)
             h(light);
+        for (const std::optional<StudioSession::Line>& line : { m_SelectedLine, m_HoveredLine })
+            h(line.has_value(), line ? static_cast<int>(line->Kind) : 0, line ? line->Track : 0, line ? line->Effect : 0);
+        if (m_Drag == Drag::Line)
+            h(m_LastPointer.x, m_LastPointer.y);
+        h(static_cast<int>(m_Drag));
     }
 
     void StudioGraphView::OnPaint(NoxUI::UIDrawList& d, const NoxUI::UITheme& theme)
@@ -465,37 +496,18 @@ namespace NoxStudio
         auto pinColor = [&](PinType type) { return Token(theme, PinToken(type), { 0.95f, 0.95f, 0.95f, 1.0f }); };
 
         // ---- Wires (under the nodes): On Play -> every clip's Play; clip -> instrument; instrument -> mixer; mixer -> output ----
-        auto wire = [&](NoxUI::UIVec2 a, NoxUI::UIVec2 b, PinType type)
+        CollectWires();
+        for (const Wire& w : m_Wires)
         {
-            const float dx = std::max(30.0f * z, (b.x - a.x) * 0.5f);
-            glm::vec4 c = pinColor(type);
-            c.a *= 0.9f;
-            d.AddBezier(a, { a.x + dx, a.y }, { b.x - dx, b.y }, b, std::max(1.0f, 2.0f * z), c);
-        };
-        const int onPlay = FindNode(NodeKind::OnPlay, -1);
-        const int mixerNode = FindNode(NodeKind::Mixer, -1);
-        const int outputNode = FindNode(NodeKind::Output, -1);
-        for (size_t t = 0; t < m_Session.TrackCount(); ++t)
-        {
-            const int clip = FindNode(NodeKind::Clip, static_cast<int>(t));
-            const int instrument = FindNode(NodeKind::Instrument, static_cast<int>(t));
-            wire(PinPosition(onPlay, false, 0), PinPosition(clip, true, 0), PinType::Trigger);
-            wire(PinPosition(clip, false, 0), PinPosition(instrument, true, 0), PinType::Notes);
-            int prev = instrument;
-            const auto& fxs = m_Session.Effects(t);
-            for (size_t e = 0; e < fxs.size(); ++e)
-            {
-                const int fxNode = FindNode(NodeKind::Effect, static_cast<int>(t), static_cast<int>(e));
-                if (fxNode >= 0)
-                {
-                    wire(PinPosition(prev, false, 0), PinPosition(fxNode, true, 0), PinType::Audio);
-                    prev = fxNode;
-                }
-            }
-            wire(PinPosition(prev, false, 0), PinPosition(mixerNode, true, static_cast<int>(t)), PinType::Audio);
+            if (w.Cut)
+                continue;
+            const bool selectedLine = m_SelectedLine == w.Line, hovered = m_HoveredLine == w.Line && m_Drag == Drag::None;
+            const float dx = WireBend(w.From, w.To, z);
+            glm::vec4 c = selectedLine ? selectedEdge : pinColor(static_cast<PinType>(w.Pin));
+            c.a *= selectedLine || hovered ? 1.0f : 0.9f;
+            d.AddBezier(w.From, { w.From.x + dx, w.From.y }, { w.To.x - dx, w.To.y }, w.To, std::max(1.0f, 2.0f * z) * (selectedLine || hovered ? 1.8f : 1.0f), c);
         }
-        wire(PinPosition(mixerNode, false, 0), PinPosition(outputNode, true, 0), PinType::Audio);
-        wire(PinPosition(mixerNode, false, 1), PinPosition(outputNode, true, 1), PinType::Audio);
+        const auto cutLine = [&](StudioSession::LineKind kind, int track, int effect = -1) { return m_Session.IsLineCut({ kind, track, effect }); };
 
         const bool anySolo = m_Session.AnySolo();
         for (size_t i = 0; i < m_Nodes.size(); ++i)
@@ -596,15 +608,23 @@ namespace NoxStudio
                 for (size_t r = 0; r < ins.size(); ++r)
                 {
                     const NoxUI::UIVec2 at = PinPosition(index, true, static_cast<int>(r));
-                    const bool wired = node.Kind == NodeKind::Instrument || node.Kind == NodeKind::Effect ||
-                                       (node.Kind == NodeKind::Clip && r == 0) || (node.Kind == NodeKind::Output && r < 2);
+                    using LineKind = StudioSession::LineKind;
+                    const bool wired = node.Kind == NodeKind::Instrument ? !cutLine(LineKind::Notes, node.Track)
+                                     : node.Kind == NodeKind::Effect ? !(node.EffectIndex == 0 ? cutLine(LineKind::Out, node.Track) : cutLine(LineKind::EffectOut, node.Track, node.EffectIndex - 1))
+                                     : node.Kind == NodeKind::Clip ? r == 0 && !cutLine(LineKind::Play, node.Track)
+                                     : node.Kind == NodeKind::Output && r < 2 && !cutLine(r == 0 ? LineKind::OutputLeft : LineKind::OutputRight, -1);
                     pin(at, ins[r].Type, wired);
                     d.AddText(ins[r].Name, font, { at.x + 12.0f * z, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, label);
                 }
                 for (size_t r = 0; r < outs.size(); ++r)
                 {
                     const NoxUI::UIVec2 at = PinPosition(index, false, static_cast<int>(r));
-                    const bool wired = node.Kind == NodeKind::Instrument ? r == 0 : node.Kind == NodeKind::Clip ? r == 0 : true;
+                    using LineKind = StudioSession::LineKind;
+                    bool wired = node.Kind == NodeKind::Instrument ? r == 0 && !cutLine(LineKind::Out, node.Track)
+                               : node.Kind == NodeKind::Clip ? r == 0 && !cutLine(LineKind::Notes, node.Track)
+                               : node.Kind == NodeKind::Effect ? !cutLine(LineKind::EffectOut, node.Track, node.EffectIndex) : false;
+                    for (size_t t = 0; node.Kind == NodeKind::OnPlay && t < m_Session.TrackCount(); ++t)
+                        wired = wired || !cutLine(LineKind::Play, static_cast<int>(t));
                     pin(at, outs[r].Type, wired);
                     const float w = NoxUI::UILabel::MeasureText(outs[r].Name, font, kFont * z).x;
                     d.AddText(outs[r].Name, font, { at.x - 12.0f * z - w, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, label);
@@ -806,8 +826,10 @@ namespace NoxStudio
                 {
                     const NoxAudio::MusicTrack& t = m_Session.Track(r);
                     const NoxUI::UIVec2 at = PinPosition(index, true, static_cast<int>(r));
-                    pin(at, PinType::Audio, true);
-                    const bool silent = t.Mute || (anySolo && !m_Player.Track(static_cast<uint32_t>(r)).Solo.load());
+                    const int effects = static_cast<int>(m_Session.Effects(r).size());
+                    pin(at, PinType::Audio, !(effects > 0 ? cutLine(StudioSession::LineKind::EffectOut, static_cast<int>(r), effects - 1)
+                                                          : cutLine(StudioSession::LineKind::Out, static_cast<int>(r))));
+                    const bool silent = !t.Heard() || (anySolo && !m_Player.Track(static_cast<uint32_t>(r)).Solo.load());
                     glm::vec4 nameColor = label;
                     if (silent)
                         nameColor.a *= 0.45f;
@@ -850,19 +872,126 @@ namespace NoxStudio
                 for (size_t r = 0; r < outs.size(); ++r)
                 {
                     const NoxUI::UIVec2 at = PinPosition(index, false, static_cast<int>(r));
-                    pin(at, outs[r].Type, true);
+                    pin(at, outs[r].Type, !cutLine(r == 0 ? StudioSession::LineKind::OutputLeft : StudioSession::LineKind::OutputRight, -1));
                     const float w = NoxUI::UILabel::MeasureText(outs[r].Name, font, kFont * z).x;
                     d.AddText(outs[r].Name, font, { at.x - 12.0f * z - w, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, label);
                 }
             }
             m_Hits.push_back({ { p0, p1 }, HitKind::Node, index, -1 });
         }
+
+        // ---- A line being drawn, from the empty pin it starts at to the pointer (or the pin it would connect to) ----
+        if (m_Drag == Drag::Line)
+        {
+            NoxUI::UIVec2 end = m_LastPointer;
+            glm::vec4 c = label;
+            if (const int target = DropTarget(m_LastPointer); target >= 0)
+            {
+                const Wire& w = m_Wires[static_cast<size_t>(target)];
+                end = m_LineFromOutput ? w.To : w.From;
+                c = selectedEdge;
+                const float r = 7.0f * z;
+                d.AddRoundedRect(end - NoxUI::UIVec2{ r, r }, end + NoxUI::UIVec2{ r, r }, glm::vec4(0.0f), glm::vec4(r), 2.0f * z, selectedEdge);
+            }
+            const NoxUI::UIVec2 a = m_LineFromOutput ? m_LineStart : end, b = m_LineFromOutput ? end : m_LineStart;
+            const float dx = WireBend(a, b, z);
+            d.AddBezier(a, { a.x + dx, a.y }, { b.x - dx, b.y }, b, std::max(1.0f, 2.0f * z), c);
+        }
         d.PopClipRect();
+    }
+
+    void StudioGraphView::CollectWires()
+    {
+        using LineKind = StudioSession::LineKind;
+        m_Wires.clear();
+        const int onPlay = FindNode(NodeKind::OnPlay, -1), mixer = FindNode(NodeKind::Mixer, -1), output = FindNode(NodeKind::Output, -1);
+        const auto add = [&](StudioSession::Line line, int from, int fromRow, int to, int toRow, PinType type)
+        {
+            if (from >= 0 && to >= 0)
+                m_Wires.push_back({ line, PinPosition(from, false, fromRow), PinPosition(to, true, toRow), static_cast<uint8_t>(type), m_Session.IsLineCut(line) });
+        };
+        for (int t = 0; t < static_cast<int>(m_Session.TrackCount()); ++t)
+        {
+            const int clip = FindNode(NodeKind::Clip, t), instrument = FindNode(NodeKind::Instrument, t);
+            add({ LineKind::Play, t }, onPlay, 0, clip, 0, PinType::Trigger);
+            add({ LineKind::Notes, t }, clip, 0, instrument, 0, PinType::Notes);
+            int before = instrument;
+            StudioSession::Line line{ LineKind::Out, t };
+            for (int e = 0; e < static_cast<int>(m_Session.Effects(static_cast<size_t>(t)).size()); ++e)
+            {
+                const int effect = FindNode(NodeKind::Effect, t, e);
+                add(line, before, 0, effect, 0, PinType::Audio);
+                before = effect;
+                line = { LineKind::EffectOut, t, e };
+            }
+            add(line, before, 0, mixer, t, PinType::Audio);
+        }
+        add({ LineKind::OutputLeft }, mixer, 0, output, 0, PinType::Audio);
+        add({ LineKind::OutputRight }, mixer, 1, output, 1, PinType::Audio);
+    }
+
+    std::optional<StudioSession::Line> StudioGraphView::WireAt(NoxUI::UIVec2 position) const
+    {
+        for (const Hit& hit : m_Hits) // (the nodes are on top of the lines)
+            if (hit.Kind == HitKind::Node && hit.Rect.Contains(position))
+                return std::nullopt;
+        std::optional<StudioSession::Line> found;
+        float nearest = 7.0f;
+        for (const Wire& w : m_Wires)
+            if (const float distance = w.Cut ? 1.0e9f : WireDistance(position, w.From, w.To, m_Zoom); distance < nearest)
+            {
+                nearest = distance;
+                found = w.Line;
+            }
+        return found;
+    }
+
+    int StudioGraphView::DropTarget(NoxUI::UIVec2 position) const
+    {
+        int found = -1;
+        float nearest = std::max(16.0f, 16.0f * m_Zoom);
+        for (size_t i = 0; i < m_Wires.size(); ++i)
+        {
+            const Wire& w = m_Wires[i];
+            if (!w.Cut || Distance(m_LineFromOutput ? w.From : w.To, m_LineStart) > 1.0f)
+                continue;
+            if (const float distance = Distance(m_LineFromOutput ? w.To : w.From, position); distance < nearest)
+            {
+                nearest = distance;
+                found = static_cast<int>(i);
+            }
+        }
+        return found;
+    }
+
+    void StudioGraphView::CutLine(const StudioSession::Line& line)
+    {
+        m_SelectedLine.reset();
+        m_HoveredLine.reset();
+        m_Session.SetLineCut(line, true);
+        if (OnLineChanged)
+            OnLineChanged(line, true);
+    }
+
+    bool StudioGraphView::DeleteSelectedLine()
+    {
+        if (!m_SelectedLine)
+            return false;
+        const StudioSession::Line line = *m_SelectedLine;
+        if (m_Session.IsLineCut(line) || (line.Track >= static_cast<int>(m_Session.TrackCount())))
+        {
+            m_SelectedLine.reset(); // (deleted, or gone with its track, by an undo)
+            return false;
+        }
+        CutLine(line);
+        return true;
     }
 
     bool StudioGraphView::OnPointerDown(const NoxUI::UIPointerEvent& e)
     {
-        m_LastPointer = e.Position;
+        m_LastPointer = m_Press = e.Position;
+        m_PressButton = e.Button;
+        m_SelectedLine.reset();
         if (e.Button == 2 || e.Button == 3)
         {
             m_Drag = Drag::Pan;
@@ -871,6 +1000,24 @@ namespace NoxStudio
         if (e.Button != 1)
             return false;
         const bool ctrl = (e.Modifiers & NoxUI::UIMod::Ctrl) != 0;
+        // An empty pin of a deleted line: draw the line again from here.
+        for (const Wire& w : m_Wires)
+            for (const bool output : { true, false })
+                if (const NoxUI::UIVec2 pin = output ? w.From : w.To; w.Cut && Distance(pin, e.Position) < std::max(9.0f, 9.0f * m_Zoom))
+                {
+                    m_Drag = Drag::Line;
+                    m_LineStart = pin;
+                    m_LineFromOutput = output;
+                    return true;
+                }
+        if (const std::optional<StudioSession::Line> line = WireAt(e.Position))
+        {
+            if ((e.Modifiers & NoxUI::UIMod::Alt) != 0)
+                CutLine(*line);
+            else
+                m_SelectedLine = line;
+            return true;
+        }
         // The front-most hit: controls were added before their node's body, and later nodes are on top.
         const Hit* hit = nullptr;
         for (auto it = m_Hits.rbegin(); it != m_Hits.rend(); ++it)
@@ -945,7 +1092,7 @@ namespace NoxStudio
             m_DragNode = hit->NodeIndex;
             m_DragIndex = hit->Index;
             if (float value = 0.0f; const InstrumentDial* dial = DialAt(node, hit->Index, value))
-                m_DragUnit = DialToUnit(*dial, value);
+                m_DialTurn.Begin(DialToUnit(*dial, value));
             return true;
         case HitKind::VoicesDown:
         case HitKind::VoicesUp:
@@ -1001,7 +1148,10 @@ namespace NoxStudio
         switch (m_Drag)
         {
         case Drag::None:
+            m_HoveredLine = WireAt(e.Position);
             return false;
+        case Drag::Line:
+            return true;
         case Drag::Pan:
             m_Pan = m_Pan + delta;
             return true;
@@ -1016,13 +1166,14 @@ namespace NoxStudio
         {
             const Node& node = m_Nodes[static_cast<size_t>(m_DragNode)];
             const size_t track = static_cast<size_t>(node.Track);
-            const float fine = (e.Modifiers & NoxUI::UIMod::Shift) != 0 ? 0.1f : 1.0f;
             float before = 0.0f;
             const InstrumentDial* dial = DialAt(node, m_DragIndex, before);
             if (!dial)
                 return true;
-            m_DragUnit = std::clamp(m_DragUnit - delta.y * fine / 140.0f, 0.0f, 1.0f); // (kept: a choice turns when the way is long enough)
-            const float value = UnitToDial(*dial, m_DragUnit);
+            // (the turn is kept beside the value: a choice changes when the way is long enough)
+            const float value = UnitToDial(*dial, m_DialTurn.Move(delta.x, delta.y, (e.Modifiers & NoxUI::UIMod::Shift) != 0));
+            if (value == before)
+                return true;
             if (node.Kind == NodeKind::Effect)
                 m_Session.SetEffectDial(track, static_cast<size_t>(node.EffectIndex), static_cast<size_t>(m_DragIndex), value);
             else
@@ -1041,6 +1192,20 @@ namespace NoxStudio
             return false;
         if (m_Drag == Drag::Dial && m_DragNode >= 0 && OnDialCommitted)
             OnDialCommitted(static_cast<size_t>(m_Nodes[static_cast<size_t>(m_DragNode)].Track));
+        if (const int target = m_Drag == Drag::Line ? DropTarget(m_LastPointer) : -1; target >= 0)
+        {
+            const StudioSession::Line line = m_Wires[static_cast<size_t>(target)].Line;
+            m_Session.SetLineCut(line, false);
+            if (OnLineChanged)
+                OnLineChanged(line, false);
+        }
+        if (m_Drag == Drag::Pan && m_PressButton == 3 && Distance(m_Press, m_LastPointer) < 4.0f)
+            if (const std::optional<StudioSession::Line> line = WireAt(m_LastPointer))
+            {
+                m_SelectedLine = line;
+                if (OnLineMenu)
+                    OnLineMenu(*line, m_LastPointer);
+            }
         if (m_Drag == Drag::Slider && OnMixCommitted)
             OnMixCommitted("Change Gain");
         m_Drag = Drag::None;

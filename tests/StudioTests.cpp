@@ -1,18 +1,24 @@
 // NoxStudioTests: the studio's audio core without a window or a sound card -- stems, the live mix (Gain / Pan / Mute / Solo), the
 // playhead (loop, end of song), tempo, WAV and MIDI export. Run from the build folder: NoxStudioTests (exit code 0 = all passed).
 
+#include "App/StudioDial.h"
 #include "Studio/StudioDocument.h"
 #include "Studio/StudioPlayer.h"
 #include "Studio/StudioSession.h"
 
+#include <NoxAudio/AudioAnalysis.h>
 #include <NoxAudio/AudioClip.h>
+#include <NoxAudio/AudioGraph.h>
 #include <NoxAudio/SongFile.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <random>
 #include <string>
@@ -268,6 +274,328 @@ namespace
         const std::vector<float> half = MixAll(player, session.LengthFrames());
         CHECK(std::fabs(ChannelPeak(half, 0) / std::max(1e-6f, ChannelPeak(full, 0)) - 0.501187f) < 1e-3f);
         session.SetMasterDb(0.0f);
+    }
+
+    // Every dial of every instrument, at its lowest and highest value against its default, on a short phrase: what changes is measured
+    // in octave bands, loudness and as the difference itself. A dial that changes nothing is a mistake. `print`: a line per dial.
+    void TestEveryDialIsHeard(bool print)
+    {
+        std::printf("[Test] every dial is heard ...\n");
+        NoxAudio::RegisterAudioGraphNodeTypes();
+        struct Heard
+        {
+            std::string Name;
+            float Difference = -200.0f, Bands = 0.0f, Loudness = 0.0f;
+        };
+        auto phrase = [](const InstrumentInfo& info, int dial, float value, bool halfway = false)
+        {
+            NoxAudio::MusicSong song;
+            NoxAudio::MusicTrack track;
+            track.Name = track.Instrument = info.Name;
+            track.Drums = info.Drums;
+            for (int n = 0; n < 6; ++n) // (held, short, and one after another: Glide and Release are heard too)
+                track.Notes.push_back({ n * 0.75, n % 2 ? 0.3 : 0.7, info.Drums ? std::array{ 36, 38, 42, 46, 45, 49 }[n] : std::array{ 48, 55, 64, 60, 72, 52 }[n], 0.55f + 0.08f * n });
+            if (halfway) // (the other dials a little up, the notes tied: a vibrato's Rate is heard with some Depth, Glide in Legato)
+            {
+                track.Mode = info.Drums ? NoxAudio::VoiceMode::Poly : NoxAudio::VoiceMode::Legato;
+                for (NoxAudio::MusicNote& note : track.Notes)
+                    note.Length = 1.0;
+                for (const InstrumentDial& other : info.Dials)
+                    track.Dials.push_back({ other.Short, other.Options.empty() ? other.Min + (other.Max - other.Min) * 0.1f : other.Default });
+            }
+            if (dial >= 0)
+            {
+                std::erase_if(track.Dials, [&](const auto& entry) { return entry.first == info.Dials[static_cast<size_t>(dial)].Short; });
+                track.Dials.push_back({ info.Dials[static_cast<size_t>(dial)].Short, value });
+            }
+            song.Tracks.push_back(std::move(track));
+            NoxAudio::MusicRenderSettings settings;
+            settings.SampleRate = 24000.0f;
+            NoxAudio::MusicRenderResult result;
+            std::string error;
+            NoxAudio::RenderSong(song, settings, result, error);
+            return std::move(result.Interleaved);
+        };
+        std::vector<std::future<std::vector<Heard>>> jobs;
+        for (const InstrumentInfo& info : StudioInstrumentList())
+            if (info.Name != "Sampler") // (needs a file)
+                jobs.push_back(std::async(std::launch::async, [&info, &phrase]()
+                {
+                    std::vector<Heard> heard;
+                    const std::vector<float> plain = phrase(info, -1, 0.0f);
+                    if (ChannelPeak(plain, 0) < 1.0e-4f)
+                        return std::vector<Heard>{ { info.Name + " (silent)" } };
+                    const NoxAudio::AudioMeasurement plainLevel = NoxAudio::MeasureAudio(plain, 2, 24000);
+                    const std::vector<float> plainBands = NoxAudio::MeasureOctaveBands(plain, 2, 24000);
+                    double plainPower = 1.0e-12;
+                    for (float v : plain)
+                        plainPower += static_cast<double>(v) * v;
+                    for (size_t d = 0; d < info.Dials.size(); ++d)
+                    {
+                        Heard h{ info.Name + " / " + info.Dials[d].Short };
+                        for (float value : { info.Dials[d].Min, info.Dials[d].Max })
+                        {
+                            const std::vector<float> turned = phrase(info, static_cast<int>(d), value);
+                            double power = 1.0e-20;
+                            for (size_t i = 0; i < std::max(turned.size(), plain.size()); ++i)
+                            {
+                                const double difference = (i < turned.size() ? turned[i] : 0.0f) - (i < plain.size() ? plain[i] : 0.0f);
+                                power += difference * difference;
+                            }
+                            h.Difference = std::max(h.Difference, static_cast<float>(10.0 * std::log10(power / plainPower)));
+                            h.Loudness = std::max(h.Loudness, std::fabs(NoxAudio::MeasureAudio(turned, 2, 24000).LoudnessLufs - plainLevel.LoudnessLufs));
+                            const std::vector<float> bands = NoxAudio::MeasureOctaveBands(turned, 2, 24000);
+                            const float loudest = *std::max_element(plainBands.begin(), plainBands.end());
+                            for (size_t b = 0; b < bands.size() && b < plainBands.size(); ++b)
+                                if (std::max(bands[b], plainBands[b]) > loudest - 40.0f) // (bands that can be heard)
+                                    h.Bands = std::max(h.Bands, std::fabs(std::max(bands[b], loudest - 60.0f) - std::max(plainBands[b], loudest - 60.0f)));
+                        }
+                        if (h.Difference < -60.0f)
+                        {
+                            const std::vector<float> low = phrase(info, static_cast<int>(d), info.Dials[d].Min, true), high = phrase(info, static_cast<int>(d), info.Dials[d].Max, true);
+                            double power = 1.0e-20, lowPower = 1.0e-12;
+                            for (size_t i = 0; i < std::max(low.size(), high.size()); ++i)
+                            {
+                                const double a = i < low.size() ? low[i] : 0.0f, b = i < high.size() ? high[i] : 0.0f;
+                                power += (a - b) * (a - b);
+                                lowPower += a * a;
+                            }
+                            h.Difference = static_cast<float>(10.0 * std::log10(power / lowPower));
+                            h.Name += " (with others)";
+                        }
+                        heard.push_back(std::move(h));
+                    }
+                    return heard;
+                }));
+        for (auto& job : jobs)
+            for (const Heard& h : job.get())
+            {
+                if (print)
+                    std::printf("  %-36s difference %7.1f dB, largest band %5.1f dB, loudness %5.1f dB\n", h.Name.c_str(), h.Difference, h.Bands, h.Loudness);
+                if (h.Difference < -60.0f)
+                    std::fprintf(stderr, "  not heard: %s (%.1f dB)\n", h.Name.c_str(), h.Difference);
+                CHECK(h.Difference >= -60.0f);
+            }
+    }
+
+    // The dial keeps turning the way it started while the hand goes on, however crooked, and turns back only when the hand does.
+    void TestDialTurn()
+    {
+        std::printf("[Test] a dial follows the hand ...\n");
+        DialTurn dial;
+        const auto along = [&](float degrees, int pixels) { float at = 0.0f; for (int i = 0; i < pixels; ++i) at = dial.Move(std::cos(degrees * 0.0174533f), -std::sin(degrees * 0.0174533f), false); return at; };
+        // Up and right are more, down and left less, in any slant between.
+        for (float degrees : { 90.0f, 0.0f, 45.0f, 70.0f, 20.0f, 110.0f, 130.0f, -40.0f })
+        {
+            dial.Begin(0.5f);
+            CHECK(along(degrees, 40) > 0.7f);
+        }
+        for (float degrees : { -90.0f, 180.0f, -110.0f, -60.0f, 160.0f, 200.0f })
+        {
+            dial.Begin(0.5f);
+            CHECK(along(degrees, 40) < 0.3f);
+        }
+        // Up, then drifting to either side and a little down: it never turns back.
+        for (float side : { -1.0f, 1.0f })
+        {
+            dial.Begin(0.1f);
+            float before = 0.1f;
+            for (float degrees : { 90.0f, 60.0f, 20.0f, -10.0f, -40.0f })
+            {
+                const float now = along(side > 0.0f ? degrees : 180.0f - degrees, 15);
+                CHECK(now > before);
+                before = now;
+            }
+        }
+        // Round and round, in small and large circles, both ways: one way all the time.
+        for (float radius : { 12.0f, 30.0f, 80.0f })
+            for (float way : { 1.0f, -1.0f })
+            {
+                dial.Begin(way > 0.0f ? 0.0f : 1.0f);
+                float before = way > 0.0f ? 0.0f : 1.0f, x = -radius, y = 0.0f;
+                for (int i = 1; i <= 400; ++i)
+                {
+                    const float angle = 3.14159265f + way * static_cast<float>(i) * 2.0f / radius;
+                    const float nx = std::cos(angle) * radius, ny = std::sin(angle) * radius;
+                    const float now = dial.Move(nx - x, ny - y, false);
+                    CHECK(way > 0.0f ? now >= before : now <= before);
+                    before = now;
+                    x = nx;
+                    y = ny;
+                }
+                CHECK(way > 0.0f ? before == 1.0f : before == 0.0f);
+            }
+        // Back down again: the way back, also with a shaking hand; at the end stop it turns back at once.
+        dial.Begin(0.2f);
+        const float top = along(90.0f, 60);
+        CHECK(along(-90.0f, 60) < top - 0.3f);
+        std::mt19937 random(7);
+        dial.Begin(0.5f);
+        for (int way : { -1, 1, -1, 1 })
+        {
+            const float before = dial.Move(0.0f, 0.0f, false);
+            for (int i = 0; i < 50; ++i)
+                dial.Move(static_cast<float>(random() % 3) - 1.0f, static_cast<float>(way), false);
+            CHECK(way < 0 ? dial.Move(0.0f, 0.0f, false) > before + 0.2f : dial.Move(0.0f, 0.0f, false) < before - 0.2f);
+        }
+        dial.Begin(0.95f);
+        CHECK(along(90.0f, 100) == 1.0f && along(-90.0f, 10) < 0.99f);
+        // Shift: ten times finer. A click that shakes by a pixel turns nothing.
+        dial.Begin(0.5f);
+        for (int i = 0; i < 40; ++i)
+            dial.Move(0.0f, -1.0f, true);
+        CHECK(std::fabs(dial.Move(0.0f, 0.0f, true) - 0.525f) < 0.002f);
+        dial.Begin(0.5f);
+        dial.Move(1.0f, 0.0f, false);
+        dial.Move(-1.0f, -1.0f, false);
+        CHECK(dial.Move(0.0f, 1.0f, false) == 0.5f);
+    }
+
+    // A dial moved while the song plays: a few seconds of the new sound first, then the whole song; going over without a click.
+    void TestDialWhilePlaying()
+    {
+        std::printf("[Test] a dial moved while the song plays ...\n");
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+        CHECK(session.LoadDemo("Lantern Harbor (Waltz)", error));
+        session.RenderStems();
+        size_t guitar = 0;
+        while (guitar < session.TrackCount() && session.Track(guitar).Instrument != "Studio Nylon Guitar")
+            ++guitar;
+        CHECK(guitar < session.TrackCount());
+        if (guitar >= session.TrackCount())
+            return;
+        session.SetSolo(guitar, true);
+        session.RenderStems();
+        // Where the guitar plays: 20 s in.
+        const uint64_t rate = player.SampleRate(), playhead = rate * 20, second = rate * 2;
+        const std::vector<float> before = MixAll(player, session.LengthFrames());
+        const std::string oldKey = NoxAudio::SongText(session.Song());
+        session.SetDial(guitar, 0, session.Track(guitar).Dials.empty() ? 600.0f : 6500.0f); // Warmth
+        const StudioSession::RenderJob job = session.PrepareRenderJob(1);
+        CHECK(job.SameTempo && job.DirtyTracks == std::vector<size_t>{ guitar });
+        StudioSession::PreviewOutput preview = StudioSession::ExecutePreviewJob(job, playhead, 1.5);
+        std::printf("  heard after %.0f ms", preview.Seconds * 1000.0);
+        CHECK(session.ApplyPreviewOutput(std::move(preview)) && session.StemsOutOfDate());
+        const std::vector<float> first = MixAll(player, session.LengthFrames());
+        std::printf(", the whole song after %.0f ms\n", session.RenderStems() * 1000.0);
+        CHECK(!session.StemsOutOfDate());
+        const std::vector<float> after = MixAll(player, session.LengthFrames());
+        const auto apart = [&](const std::vector<float>& a, const std::vector<float>& b, uint64_t from, uint64_t to)
+        {
+            double difference = 1.0e-20, power = 1.0e-20;
+            for (uint64_t i = from * 2; i < to * 2; ++i)
+            {
+                difference += (static_cast<double>(a[i]) - b[i]) * (static_cast<double>(a[i]) - b[i]);
+                power += static_cast<double>(b[i]) * b[i];
+            }
+            return 10.0 * std::log10(difference / power);
+        };
+        const uint64_t from = playhead + rate / 50, to = playhead + rate * 3 / 2 - rate / 50;
+        const double turned = apart(before, after, from, to), previewed = apart(first, after, from, to);
+        std::printf("  the dial changes the sound by %.1f dB; what is heard first differs from the whole render by %.1f dB\n", turned, previewed);
+        CHECK(turned > -20.0 && previewed < turned - 15.0);
+        CHECK(apart(first, before, 0, playhead) < -150.0 && apart(first, before, playhead + rate * 3 / 2, playhead + second) < -150.0);
+
+        // A newer job stops the whole render of an older one.
+        session.SetDial(guitar, 0, 1000.0f);
+        std::atomic<bool> cancel{ true };
+        StudioSession::RenderJob stopped = session.PrepareRenderJob(2);
+        stopped.Cancel = &cancel;
+        StudioSession::RenderOutput none = StudioSession::ExecuteRenderJob(stopped);
+        CHECK(none.Cancelled && !session.ApplyRenderOutput(std::move(none), 2) && session.StemsOutOfDate());
+        session.RenderStems();
+
+        // Swapped in while it plays: from the old sound to the new one in 12 ms, with no step.
+        auto low = std::make_shared<Stem>(), high = std::make_shared<Stem>();
+        low->Interleaved.assign(rate * 2, 0.1f);
+        high->Interleaved.assign(rate * 2, 0.3f);
+        StudioPlayer swap;
+        swap.SetStems({ low }, rate, rate);
+        swap.Play();
+        std::vector<float> heard(4096 * 2);
+        swap.Pull(heard.data(), 1024);
+        swap.SetStems({ high }, rate, rate);
+        swap.Pull(heard.data() + 1024 * 2, 100);
+        swap.SetStems({ low }, rate, rate); // (another one in the middle of it)
+        swap.Pull(heard.data() + 1124 * 2, 4096 - 1124);
+        float step = 0.0f, top = 0.0f;
+        for (size_t i = 1; i < 4096; ++i)
+        {
+            step = std::max(step, std::fabs(heard[i * 2] - heard[i * 2 - 2]));
+            top = std::max(top, heard[i * 2]);
+        }
+        CHECK(step < 0.001f && top > 0.29f && std::fabs(heard[4095 * 2] - 0.1f) < 1e-5f);
+        CHECK(NoxAudio::SongText(session.Song()) != oldKey);
+    }
+
+    // A deleted line silences what is behind it, is saved in the song, undone, and connected again as before.
+    void TestDeletedLines()
+    {
+        std::printf("[Test] deleted lines ...\n");
+        using Kind = StudioSession::LineKind;
+        using Line = StudioSession::Line;
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+        CHECK(session.LoadDemo("Ode to Joy", error));
+        session.AddEffect(0, "Chorus");
+        session.AddEffect(0, "Filter");
+        session.Commit("Effects");
+        session.RenderStems();
+        const std::vector<float> all = MixAll(player, session.LengthFrames());
+        session.SetMute(0, true);
+        const std::vector<float> without = MixAll(player, session.LengthFrames());
+        session.SetMute(0, false);
+        CHECK(MaxDifference(all, without, all.size()) > 0.01f && session.Effects(0).size() == 2);
+        const auto exported = [&](const NoxAudio::MusicSong& song)
+        {
+            NoxAudio::MusicRenderResult result;
+            NoxAudio::RenderSong(song, {}, result, error);
+            return result.Interleaved;
+        };
+        for (const Line line : { Line{ Kind::Play, 0 }, Line{ Kind::Notes, 0 }, Line{ Kind::Out, 0 }, Line{ Kind::EffectOut, 0, 0 }, Line{ Kind::EffectOut, 0, 1 },
+                                 Line{ Kind::OutputLeft }, Line{ Kind::OutputRight } })
+        {
+            const bool output = line.Track < 0;
+            const size_t side = line.Kind == Kind::OutputRight ? 1 : 0;
+            session.SetLineCut(line, true);
+            session.Commit("Delete Line");
+            CHECK(session.IsLineCut(line) && !session.StemsOutOfDate() && session.UndoName() == "Delete Line");
+            const std::vector<float> cut = MixAll(player, session.LengthFrames());
+            if (output)
+                CHECK(ChannelPeak(cut, static_cast<int>(side)) == 0.0f && ChannelPeak(cut, static_cast<int>(1 - side)) == ChannelPeak(all, static_cast<int>(1 - side)));
+            else
+                CHECK(MaxDifference(cut, without, cut.size()) == 0.0f);
+            // The game's file sounds the same; the song file keeps the line deleted.
+            NoxAudio::MusicSong back;
+            CHECK(NoxAudio::ParseSong(NoxAudio::SongText(session.Song()), back, error));
+            NoxAudio::MusicSong saved = session.Song();
+            back.Folder = saved.Folder;
+            back.LoopBeats = saved.LoopBeats; // (a read song has its length written down)
+            CHECK(NoxAudio::SongText(back) == NoxAudio::SongText(saved) && NoxAudio::SongText(saved).find("Cut: ") != std::string::npos);
+            if (output)
+                CHECK(ChannelPeak(exported(back), static_cast<int>(side)) == 0.0f && ChannelPeak(exported(back), static_cast<int>(1 - side)) > 0.01f);
+            else
+            {
+                NoxAudio::MusicSong muted = saved;
+                muted.Tracks[0].PlayCut = muted.Tracks[0].NotesCut = muted.Tracks[0].OutCut = false;
+                for (NoxAudio::MusicEffect& effect : muted.Tracks[0].Effects)
+                    effect.Cut = false;
+                muted.Tracks[0].Mute = true;
+                CHECK(exported(back) == exported(muted));
+            }
+            CHECK(session.Undo() && !session.IsLineCut(line) && MaxDifference(MixAll(player, session.LengthFrames()), all, all.size()) == 0.0f);
+            CHECK(session.Redo() && session.IsLineCut(line));
+            session.SetLineCut(line, false);
+            session.Commit("Connect Line");
+            CHECK(MaxDifference(MixAll(player, session.LengthFrames()), all, all.size()) == 0.0f);
+        }
+        CHECK(NoxAudio::SongText(session.Song()).find("Cut") == std::string::npos);
+        session.SetLineCut({ Kind::Play, 99 }, true); // (no such line)
+        session.SetLineCut({ Kind::EffectOut, 0, 7 }, true);
+        CHECK(NoxAudio::SongText(session.Song()).find("Cut") == std::string::npos);
     }
 
     void TestEditingAndUndo()
@@ -577,6 +905,41 @@ int main(int argc, char** argv)
         std::printf("%s: %u Hz, %u ch, %.2f s\n", argv[2], clip->GetSampleRate(), clip->GetChannels(), clip->GetDuration());
         return ok ? 0 : 3;
     }
+    // Utility: NoxStudioTests --dial-time [song.nsong ...]: how long after a dial moved each track's new sound is ready.
+    if (argc >= 2 && std::string(argv[1]) == "--dial-time")
+    {
+        StudioSession::SetAssetRoot(std::filesystem::path(argv[0]).parent_path() / "assets");
+        std::vector<std::string> songs = StudioSession::DemoNames();
+        const size_t demos = songs.size();
+        songs.insert(songs.end(), argv + 2, argv + argc);
+        for (size_t s = 0; s < songs.size(); ++s)
+        {
+            StudioPlayer player;
+            StudioSession session(player);
+            std::string error;
+            NoxAudio::MusicSong song;
+            if (s < demos ? !session.LoadDemo(songs[s], error) : (!NoxAudio::LoadSong(songs[s], song, error) || !session.LoadSong(std::move(song), songs[s], error)))
+            {
+                std::printf("%s: %s\n", songs[s].c_str(), error.c_str());
+                continue;
+            }
+            const double whole = session.RenderStems();
+            std::printf("%s: %.0f s of music, all %.0f ms; a dial (first heard / whole song):", std::filesystem::path(songs[s]).filename().string().c_str(), session.FramesToSeconds(session.LengthFrames()), whole * 1000.0);
+            for (size_t t = 0; t < session.TrackCount(); ++t)
+                if (const InstrumentInfo* info = TrackInstrument(session.Track(t)); info && !info->Dials.empty())
+                {
+                    const float value = session.DialValues(t)[0];
+                    session.SetDial(t, 0, value == info->Dials[0].Max ? info->Dials[0].Min : info->Dials[0].Max);
+                    const StudioSession::RenderJob job = session.PrepareRenderJob(1);
+                    double slowest = 0.0; // (what is heard first, at four places of the song)
+                    for (uint64_t part = 1; part <= 4; ++part)
+                        slowest = std::max(slowest, StudioSession::ExecutePreviewJob(job, session.LengthFrames() * part / 5, 1.5).Seconds);
+                    std::printf(" %s %.0f/%.0f", session.Track(t).Instrument.c_str(), slowest * 1000.0, session.RenderStems() * 1000.0);
+                }
+            std::printf(" ms\n");
+        }
+        return 0;
+    }
     // Utility: NoxStudioTests --render-demo <name> <out.wav>
     if (argc >= 4 && std::string(argv[1]) == "--render-demo")
     {
@@ -604,12 +967,21 @@ int main(int argc, char** argv)
     }
     // Samples live in the assets folder next to the program (CMake copies it there when NoxStudio is built).
     StudioSession::SetAssetRoot(std::filesystem::path(argv[0]).parent_path() / "assets");
+    if (argc >= 2 && std::string(argv[1]) == "--dials") // what every dial of every instrument changes
+    {
+        TestEveryDialIsHeard(true);
+        return g_Failures == 0 ? 0 : 1;
+    }
     std::printf("=== NoxStudio tests ===\n");
     TestStemsMatchRenderSong();
     TestSoloAndPan();
     TestPlayhead();
     TestTempoAndInstrument();
     TestDialsAndMaster();
+    TestEveryDialIsHeard(false);
+    TestDialTurn();
+    TestDialWhilePlaying();
+    TestDeletedLines();
     TestEditingAndUndo();
     TestChordsAndVoices();
     TestExport();

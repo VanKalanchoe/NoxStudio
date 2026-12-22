@@ -42,8 +42,9 @@ namespace NoxStudio
     };
 
     // Plays the song's stems through the sound card: a miniaudio playback device whose callback mixes every stem with its track's
-    // Gain / Pan / Mute / Solo (equal-power pan, as NoxAudio::RenderSong) and measures each track and the master. Changing a knob
-    // is heard within one device period; changing notes or an instrument re-renders that stem and swaps it in (SetStems).
+    // Gain / Pan / Mute / Solo (equal-power pan, as NoxAudio::RenderSong) and measures each track and the master. Moving a fader
+    // is heard within one device period; changing a dial, notes or an instrument renders that stem again and swaps it in (SetStems):
+    // the playing song goes over to it in kSwapSeconds, without a click.
     //
     // Threads: everything but the callback runs on the UI thread. The stem set is swapped with an atomic shared_ptr; a replaced set is
     // kept until a later swap, so it is never freed on the audio thread.
@@ -51,6 +52,7 @@ namespace NoxStudio
     {
     public:
         static constexpr uint32_t kMaxTracks = 64;
+        static constexpr float kSwapSeconds = 0.012f;
 
         StudioPlayer();
         ~StudioPlayer();
@@ -75,6 +77,8 @@ namespace NoxStudio
         std::atomic<float>& MasterGain() { return m_MasterGain; }
         // Peaks bent (MusicSong::SoftLimit) or, in a song without it, cut at full scale as in a file.
         void SetSoftLimit(bool on) { m_SoftLimit.store(on); }
+        // A side of the output that is not connected is silent.
+        void SetOutputs(bool left, bool right) { m_Left.store(left); m_Right.store(right); }
 
         void Play();
         void Pause();
@@ -115,6 +119,7 @@ namespace NoxStudio
             MeterReading Take();
         };
 
+        void MixSet(const StemSet& set, float* out, uint64_t position, uint32_t frames, bool measure);
         static void DataCallback(void* device, void* output, const void* input, uint32_t frames);
 
         void* m_Device = nullptr; // (ma_device*, kept out of the header)
@@ -123,6 +128,9 @@ namespace NoxStudio
 
         std::atomic<std::shared_ptr<const StemSet>> m_Stems;
         std::vector<std::shared_ptr<const StemSet>> m_Retired; // (UI thread only)
+        // The audio thread's: the set it plays, and the one it goes over from (both also in m_Retired once replaced, so it never frees one).
+        std::shared_ptr<const StemSet> m_Heard, m_From;
+        uint32_t m_SwapLeft = 0;
         std::atomic<std::shared_ptr<const Stem>> m_Preview;
         std::vector<std::shared_ptr<const Stem>> m_PreviewRetired; // (UI thread only)
         std::atomic<uint64_t> m_PreviewPos{ 0 };
@@ -133,6 +141,7 @@ namespace NoxStudio
         std::atomic<bool> m_Loop{ false };
         std::atomic<float> m_MasterGain{ 1.0f };
         std::atomic<bool> m_SoftLimit{ true };
+        std::atomic<bool> m_Left{ true }, m_Right{ true };
         std::array<TrackMix, kMaxTracks> m_Tracks;
         std::array<Meter, kMaxTracks> m_TrackMeters;
         Meter m_MasterMeter;

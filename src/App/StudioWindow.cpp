@@ -233,6 +233,35 @@ namespace NoxStudio
                 m_Context.RequestRedraw();
             }
         };
+        m_Graph->OnDialChanged = [this](size_t) { m_DialMoved = true; }; // (rendered once a frame, below)
+        m_Graph->OnLineChanged = [this](const StudioSession::Line& line, bool cut)
+        {
+            m_Context.Defer([this, line, cut]()
+            {
+                Commit(cut ? "Delete Line" : "Connect Line");
+                const bool output = line.Track < 0;
+                const std::string what = output ? std::string(line.Kind == StudioSession::LineKind::OutputLeft ? "The left side" : "The right side")
+                                                : TrackLabel(static_cast<size_t>(line.Track));
+                if (cut)
+                    SetStatus(what + " is silent: its line is deleted. Drag from one empty pin to the other to connect it again, or Undo (Ctrl+Z)");
+                else if (output || m_Session.Track(static_cast<size_t>(line.Track)).Heard())
+                    SetStatus(what + ": connected");
+                else
+                    SetStatus(what + ": connected, but still silent (it is muted, or another of its lines is deleted)");
+                m_Graph->ExternalRevision++;
+                m_Context.RequestRedraw();
+            });
+        };
+        m_Graph->OnLineMenu = [this](const StudioSession::Line&, NoxUI::UIVec2 position)
+        {
+            m_Context.Defer([this, position]()
+            {
+                NoxUI::UIMenuItem remove = MenuItem("Delete Line", "Delete");
+                remove.OnTrigger = [this]() { m_Graph->DeleteSelectedLine(); };
+                NoxUI::UIMenuPopup::ShowContextMenu(m_Context, position, { remove });
+                m_Context.RequestRedraw();
+            });
+        };
         m_Graph->OnDialCommitted = [this](size_t track)
         {
             m_Context.Defer([this, track]()
@@ -275,6 +304,7 @@ namespace NoxStudio
         };
 
         m_PianoRoll = MakeUI<PianoRollView>(m_Session, m_Player);
+        m_PianoRoll->OnPressed = [this]() { m_Graph->ClearSelectedLine(); };
         m_PianoRoll->OnEdited = [this](const std::string& what)
         {
             const size_t track = static_cast<size_t>(std::max(0, m_PianoRoll->Track()));
@@ -318,11 +348,13 @@ namespace NoxStudio
         m_Root->AddChild(BuildFooter());
 
         m_RenderWorker = std::make_unique<RenderWorker>();
-        m_RenderWorker->Thread = std::thread([w = m_RenderWorker.get()]()
+        m_RenderWorker->Thread = std::thread([w = m_RenderWorker.get(), player = &m_Player]()
         {
             for (;;)
             {
                 StudioSession::RenderJob job;
+                bool moving = false;
+                double previewSeconds = 1.5;
                 {
                     std::unique_lock<std::mutex> lock(w->Mutex);
                     w->Cv.wait(lock, [w]() { return w->Stop || w->NextJob.has_value(); });
@@ -331,11 +363,39 @@ namespace NoxStudio
                     job = std::move(*w->NextJob);
                     w->NextJob.reset();
                     w->Busy = true;
+                    w->Cancel.store(false);
+                    moving = w->NextMoving;
+                    previewSeconds = w->PreviewSeconds;
                 }
+                // While the song plays, the change is heard from the playhead on first (a few seconds of the changed tracks).
+                if (player->IsPlaying() && !job.DirtyTracks.empty())
+                {
+                    StudioSession::PreviewOutput preview = StudioSession::ExecutePreviewJob(job, player->Position(), previewSeconds);
+                    std::lock_guard<std::mutex> lock(w->Mutex);
+                    if (!preview.Stems.empty())
+                        w->Preview = std::move(preview);
+                }
+                if (moving)
+                {
+                    std::unique_lock<std::mutex> lock(w->Mutex);
+                    w->Cv.wait_for(lock, std::chrono::milliseconds(120), [w]() { return w->Stop || w->NextJob.has_value(); });
+                }
+                {
+                    std::lock_guard<std::mutex> lock(w->Mutex);
+                    if (w->Stop)
+                        return;
+                    if (w->NextJob.has_value())
+                        continue; // (newer: this one's whole song would be thrown away)
+                }
+                job.Cancel = &w->Cancel;
                 StudioSession::RenderOutput out = StudioSession::ExecuteRenderJob(job);
                 {
                     std::lock_guard<std::mutex> lock(w->Mutex);
-                    w->Completed = std::move(out);
+                    if (!out.Cancelled)
+                    {
+                        w->PreviewSeconds = std::clamp(out.Seconds * 2.0 + 0.5, 1.5, 8.0);
+                        w->Completed = std::move(out);
+                    }
                     w->Busy = w->NextJob.has_value();
                 }
             }
@@ -343,6 +403,12 @@ namespace NoxStudio
 
         NoxUI::AppendSync(*m_Root, [this]()
         {
+            if (m_DialMoved)
+            {
+                m_DialMoved = false;
+                if (m_Session.StemsOutOfDate())
+                    StartAsyncRender({}, false, true);
+            }
             PollAsyncRender();
             PollMeters();
             if (m_Session.TracksRevision() != m_TracksSeen)
@@ -360,6 +426,7 @@ namespace NoxStudio
             {
                 std::lock_guard<std::mutex> lock(m_RenderWorker->Mutex);
                 m_RenderWorker->Stop = true;
+                m_RenderWorker->Cancel.store(true);
                 m_RenderWorker->NextJob.reset();
             }
             m_RenderWorker->Cv.notify_one();
@@ -376,7 +443,7 @@ namespace NoxStudio
         return m_RenderWorker->Busy || m_RenderWorker->NextJob.has_value() || m_RenderWorker->Completed.has_value();
     }
 
-    void StudioWindow::StartAsyncRender(const std::string& what, bool songSummary)
+    void StudioWindow::StartAsyncRender(const std::string& what, bool songSummary, bool moving)
     {
         if (!m_RenderWorker)
             return;
@@ -386,7 +453,11 @@ namespace NoxStudio
         StudioSession::RenderJob job = m_Session.PrepareRenderJob(gen);
         {
             std::lock_guard<std::mutex> lock(m_RenderWorker->Mutex);
+            m_LastJob.Keys = job.Keys;
+            m_LastJob.MixKey = job.MixKey;
             m_RenderWorker->NextJob = std::move(job);
+            m_RenderWorker->NextMoving = moving;
+            m_RenderWorker->Cancel.store(true); // (the whole song of the job before this one)
             m_RenderWorker->Busy = true;
         }
         m_RenderWorker->Cv.notify_one();
@@ -400,14 +471,19 @@ namespace NoxStudio
         if (!m_RenderWorker)
             return;
         std::optional<StudioSession::RenderOutput> ready;
+        std::optional<StudioSession::PreviewOutput> preview;
         {
             std::lock_guard<std::mutex> lock(m_RenderWorker->Mutex);
+            preview = std::move(m_RenderWorker->Preview);
+            m_RenderWorker->Preview.reset();
             if (m_RenderWorker->Completed.has_value())
             {
                 ready = std::move(m_RenderWorker->Completed);
                 m_RenderWorker->Completed.reset();
             }
         }
+        if (preview.has_value() && !(ready.has_value() && ready->Generation >= preview->Generation) && m_Session.ApplyPreviewOutput(std::move(*preview)))
+            m_Context.RequestRedraw();
         if (!ready.has_value())
             return;
         const double renderSeconds = ready->Seconds;
@@ -558,7 +634,14 @@ namespace NoxStudio
             all.OnTrigger = [this]() { m_PianoRoll->SelectAll(); m_Context.RequestRedraw(); };
             items.push_back(all);
 
-            NoxUI::UIMenuItem del = MenuItem("Delete Notes", "Delete");
+            const bool line = m_Graph && m_Graph->HasSelectedLine();
+            if (line)
+            {
+                NoxUI::UIMenuItem deleteLine = MenuItem("Delete Line", "Delete");
+                deleteLine.OnTrigger = [this]() { m_Graph->DeleteSelectedLine(); };
+                items.push_back(deleteLine);
+            }
+            NoxUI::UIMenuItem del = MenuItem("Delete Notes", line ? "" : "Delete");
             del.Enabled = rollOpen && m_PianoRoll->SelectedCount() > 0;
             del.OnTrigger = [this]() { m_PianoRoll->DeleteSelected(); };
             items.push_back(del);
@@ -1023,6 +1106,13 @@ namespace NoxStudio
     {
         if (!force && !m_Session.StemsOutOfDate())
             return;
+        // A dial let go: what it is at now is being rendered already.
+        if (const StudioSession::RenderJob now = force ? StudioSession::RenderJob{} : m_Session.PrepareRenderJob(m_RenderGeneration);
+            !force && IsRendering() && now.Keys == m_LastJob.Keys && now.MixKey == m_LastJob.MixKey)
+        {
+            m_PendingRenderWhat = what;
+            return;
+        }
         StartAsyncRender(what, false);
     }
 
@@ -1534,6 +1624,11 @@ namespace NoxStudio
         if (ctrl && (uiKey == static_cast<int>(NoxUI::UIKey::Y) || (shift && uiKey == static_cast<int>(NoxUI::UIKey::Z)))) { Redo(); return true; }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::N)) { NewSong(); return true; }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::S)) { shift ? SaveAs() : Save(); return true; }
+        if (plain && (uiKey == static_cast<int>(NoxUI::UIKey::Delete) || uiKey == static_cast<int>(NoxUI::UIKey::Backspace)) && m_Graph->DeleteSelectedLine())
+        {
+            m_Context.RequestRedraw();
+            return true;
+        }
         if (m_PianoRoll && m_PianoRoll->Track() >= 0 && m_PianoRoll->HandleKey(uiKey, mods)) { m_Context.RequestRedraw(); return true; }
         if (ctrl && uiKey == static_cast<int>(NoxUI::UIKey::O) && m_Host.ShowOpen) { m_Host.ShowOpen(); return true; }
         if (ctrl && shift && uiKey == static_cast<int>(NoxUI::UIKey::E) && m_Session.TrackCount() > 0) { ExportForGame(); return true; }
