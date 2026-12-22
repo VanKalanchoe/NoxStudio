@@ -36,6 +36,17 @@ namespace NoxStudio
             left = static_cast<float>(std::cos(angle) * std::sqrt(2.0));
             right = static_cast<float>(std::sin(angle) * std::sqrt(2.0));
         }
+
+        // Smooth soft-knee limiter: 100% linear below 0.85 so quiet/normal mixes are bit-exact, gently saturates peaks
+        // above 0.85 so heavy bass and big chords never hard-clip or crackle.
+        float SoftLimit(float x)
+        {
+            const float a = std::fabs(x);
+            if (a <= 0.85f)
+                return x;
+            const float limited = 0.85f + 0.135f * std::tanh((a - 0.85f) / 0.135f);
+            return x < 0.0f ? -limited : limited;
+        }
     }
 
     void StudioPlayer::Meter::Add(float peakLeft, float peakRight, double sumLeft, double sumRight, uint32_t frames)
@@ -150,6 +161,14 @@ namespace NoxStudio
 
     void StudioPlayer::Seek(uint64_t frame) { m_Position.store(std::min(frame, m_LengthFrames.load())); }
 
+    void StudioPlayer::PlayPreview(std::shared_ptr<const Stem> preview)
+    {
+        if (m_PreviewRetired.size() > 2)
+            m_PreviewRetired.erase(m_PreviewRetired.begin(), m_PreviewRetired.end() - 2);
+        m_PreviewPos.store(0, std::memory_order_relaxed);
+        m_PreviewRetired.push_back(m_Preview.exchange(std::move(preview)));
+    }
+
     MeterReading StudioPlayer::TakeTrackMeter(uint32_t index) { return m_TrackMeters[index % kMaxTracks].Take(); }
     MeterReading StudioPlayer::TakeMasterMeter() { return m_MasterMeter.Take(); }
 
@@ -203,8 +222,8 @@ namespace NoxStudio
         {
             float& l = out[i * 2];
             float& r = out[i * 2 + 1];
-            l *= master;
-            r *= master;
+            l = SoftLimit(l * master);
+            r = SoftLimit(r * master);
             if (measure)
             {
                 peakLeft = std::max(peakLeft, std::fabs(l));
@@ -229,32 +248,52 @@ namespace NoxStudio
         if (!m_Playing.load(std::memory_order_relaxed))
         {
             std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
-            return;
         }
-        uint32_t done = 0;
-        while (done < frames)
+        else
         {
-            const uint64_t loaded = m_Position.load(std::memory_order_relaxed);
-            const uint64_t length = m_LengthFrames.load(std::memory_order_relaxed);
-            const bool loop = m_Loop.load(std::memory_order_relaxed);
-            const uint64_t end = loop ? m_LoopEnd.load(std::memory_order_relaxed) : length;
-            uint64_t position = loaded;
-            if (position >= end)
+            uint32_t done = 0;
+            while (done < frames)
             {
-                if (!loop)
+                const uint64_t loaded = m_Position.load(std::memory_order_relaxed);
+                const uint64_t length = m_LengthFrames.load(std::memory_order_relaxed);
+                const bool loop = m_Loop.load(std::memory_order_relaxed);
+                const uint64_t end = loop ? m_LoopEnd.load(std::memory_order_relaxed) : length;
+                uint64_t position = loaded;
+                if (position >= end)
                 {
-                    std::fill(out + static_cast<size_t>(done) * 2, out + static_cast<size_t>(frames) * 2, 0.0f);
-                    m_Playing.store(false);
-                    return;
+                    if (!loop)
+                    {
+                        std::fill(out + static_cast<size_t>(done) * 2, out + static_cast<size_t>(frames) * 2, 0.0f);
+                        m_Playing.store(false);
+                        break;
+                    }
+                    position = 0;
                 }
-                position = 0;
+                const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>({ frames - done, kChunkFrames, end - position }));
+                Mix(out + static_cast<size_t>(done) * 2, position, chunk, true);
+                done += chunk;
+                // Advance unless the UI thread moved the playhead meanwhile (a Seek wins).
+                uint64_t expected = loaded;
+                m_Position.compare_exchange_strong(expected, position + chunk, std::memory_order_relaxed);
             }
-            const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>({ frames - done, kChunkFrames, end - position }));
-            Mix(out + static_cast<size_t>(done) * 2, position, chunk, true);
-            done += chunk;
-            // Advance unless the UI thread moved the playhead meanwhile (a Seek wins).
-            uint64_t expected = loaded;
-            m_Position.compare_exchange_strong(expected, position + chunk, std::memory_order_relaxed);
+        }
+
+        // Mix any live piano-key preview note cleanly on top.
+        if (const std::shared_ptr<const Stem> preview = m_Preview.load())
+        {
+            const uint64_t pos = m_PreviewPos.load(std::memory_order_relaxed);
+            const uint64_t total = preview->Frames();
+            if (pos < total)
+            {
+                const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(frames, total - pos));
+                const float master = m_MasterGain.load(std::memory_order_relaxed);
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    out[i * 2] = SoftLimit(out[i * 2] + preview->Interleaved[(pos + i) * 2] * master);
+                    out[i * 2 + 1] = SoftLimit(out[i * 2 + 1] + preview->Interleaved[(pos + i) * 2 + 1] * master);
+                }
+                m_PreviewPos.store(pos + n, std::memory_order_relaxed);
+            }
         }
     }
 }

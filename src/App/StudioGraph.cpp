@@ -66,12 +66,14 @@ namespace NoxStudio
             static const std::vector<PinRow> none;
             static const std::vector<PinRow> clip = { { "Play", PinType::Trigger }, { "Stop", PinType::Trigger } };
             static const std::vector<PinRow> instrument = { { "Notes", PinType::Notes } };
+            static const std::vector<PinRow> effect = { { "In", PinType::Audio } };
             static const std::vector<PinRow> output = { { "Out Left", PinType::Audio }, { "Out Right", PinType::Audio },
                                                         { "On Finished", PinType::Trigger } };
             switch (kind)
             {
             case StudioGraphView::NodeKind::Clip: return clip;
             case StudioGraphView::NodeKind::Instrument: return instrument;
+            case StudioGraphView::NodeKind::Effect: return effect;
             case StudioGraphView::NodeKind::Output: return output;
             default: return none;
             }
@@ -83,12 +85,14 @@ namespace NoxStudio
             static const std::vector<PinRow> clip = { { "Notes", PinType::Notes }, { "Frequency", PinType::Float }, { "Note On", PinType::Trigger },
                                                       { "Note Off", PinType::Trigger }, { "Velocity", PinType::Float } };
             static const std::vector<PinRow> instrument = { { "Out", PinType::Audio }, { "On Done", PinType::Trigger } };
+            static const std::vector<PinRow> effect = { { "Out", PinType::Audio } };
             static const std::vector<PinRow> mixer = { { "Out Left", PinType::Audio }, { "Out Right", PinType::Audio } };
             switch (kind)
             {
             case StudioGraphView::NodeKind::OnPlay: return onPlay;
             case StudioGraphView::NodeKind::Clip: return clip;
             case StudioGraphView::NodeKind::Instrument: return instrument;
+            case StudioGraphView::NodeKind::Effect: return effect;
             case StudioGraphView::NodeKind::Mixer: return mixer;
             default: return none;
             }
@@ -173,8 +177,9 @@ namespace NoxStudio
         switch (node.Kind)
         {
         case NodeKind::OnPlay: return 130.0f;
-        case NodeKind::Clip: return 290.0f;
-        case NodeKind::Instrument: return 250.0f;
+        case NodeKind::Clip: return 270.0f;
+        case NodeKind::Instrument: return 260.0f;
+        case NodeKind::Effect: return 244.0f;
         case NodeKind::Mixer: return 300.0f;
         case NodeKind::Output: return 140.0f;
         }
@@ -187,11 +192,51 @@ namespace NoxStudio
         {
         case NodeKind::OnPlay: return kHeader + kRow + kBottom;
         case NodeKind::Clip: return kHeader + kClipRows * kRow + (node.Collapsed ? 0.0f : kPreview + kRow) + kBottom;
-        case NodeKind::Instrument: return kHeader + kInstrumentRows * kRow + (node.Collapsed ? 0.0f : kDials) + kBottom;
+        case NodeKind::Instrument:
+        {
+            float dialH = 0.0f;
+            if (!node.Collapsed)
+            {
+                size_t rows = 1;
+                if (node.Track >= 0 && static_cast<size_t>(node.Track) < m_Session.TrackCount())
+                {
+                    const NoxAudio::MusicTrack& t = m_Session.Track(static_cast<size_t>(node.Track));
+                    if (const InstrumentInfo* info = t.Drums ? nullptr : FindStudioInstrument(t.Instrument))
+                        rows = std::max<size_t>(1, (info->Dials.size() + 3) / 4);
+                }
+                dialH = static_cast<float>(rows) * kDials;
+            }
+            return kHeader + kInstrumentRows * kRow + dialH + kBottom;
+        }
+        case NodeKind::Effect:
+        {
+            float dialH = 0.0f;
+            if (!node.Collapsed)
+            {
+                size_t rows = 1;
+                if (node.Track >= 0 && static_cast<size_t>(node.Track) < m_Session.TrackCount())
+                {
+                    const auto& fxs = m_Session.Effects(static_cast<size_t>(node.Track));
+                    if (node.EffectIndex >= 0 && static_cast<size_t>(node.EffectIndex) < fxs.size())
+                        if (const EffectInfo* info = FindStudioEffect(fxs[static_cast<size_t>(node.EffectIndex)].Type))
+                            rows = std::max<size_t>(1, (info->Dials.size() + 3) / 4);
+                }
+                dialH = static_cast<float>(rows) * kDials;
+            }
+            return kHeader + kRow + dialH + kBottom;
+        }
         case NodeKind::Mixer: return kHeader + static_cast<float>(m_Session.TrackCount()) * kMixRow + 2.0f * kRow + kBottom;
         case NodeKind::Output: return kHeader + 3.0f * kRow + kBottom;
         }
         return kHeader;
+    }
+
+    size_t StudioGraphView::ExpectedNodeCount() const
+    {
+        size_t count = m_Session.TrackCount() * 2 + 3;
+        for (size_t t = 0; t < m_Session.TrackCount(); ++t)
+            count += m_Session.Effects(t).size();
+        return count;
     }
 
     void StudioGraphView::Rebuild(bool fit)
@@ -199,31 +244,43 @@ namespace NoxStudio
         std::vector<Node> old = std::move(m_Nodes);
         m_Nodes.clear();
         const size_t tracks = m_Session.TrackCount();
-        Node probe;
-        probe.Kind = NodeKind::Clip;
-        const float clipHeight = NodeHeight(probe);
-        probe.Kind = NodeKind::Instrument;
-        const float pitch = std::max(clipHeight, NodeHeight(probe)) + 24.0f;
-        const float columnClip = 170.0f, columnInstrument = columnClip + 290.0f + 60.0f;
-        const float columnMixer = columnInstrument + 250.0f + 60.0f, columnOutput = columnMixer + 300.0f + 56.0f;
-        const float total = std::max(pitch, pitch * static_cast<float>(tracks)) - 24.0f;
+        size_t maxEffects = 0;
+        for (size_t t = 0; t < tracks; ++t)
+            maxEffects = std::max(maxEffects, m_Session.Effects(t).size());
 
-        m_Nodes.push_back({ NodeKind::OnPlay, -1, { 0.0f, 0.0f } });
+        const float columnClip = 170.0f;
+        const float columnInstrument = columnClip + 270.0f + 56.0f;
+        const float columnEffect0 = columnInstrument + 260.0f + 50.0f;
+        const float effectStep = 244.0f + 46.0f;
+        const float columnMixer = columnEffect0 + static_cast<float>(maxEffects) * effectStep + (maxEffects > 0 ? 10.0f : 0.0f);
+        const float columnOutput = columnMixer + 300.0f + 56.0f;
+
+        m_Nodes.push_back({ NodeKind::OnPlay, -1, -1, { 0.0f, 0.0f } });
+        float y = 0.0f;
         for (size_t t = 0; t < tracks; ++t)
         {
-            m_Nodes.push_back({ NodeKind::Clip, static_cast<int>(t), { columnClip, pitch * static_cast<float>(t) } });
-            m_Nodes.push_back({ NodeKind::Instrument, static_cast<int>(t), { columnInstrument, pitch * static_cast<float>(t) } });
+            Node clip{ NodeKind::Clip, static_cast<int>(t), -1, { columnClip, y } };
+            Node inst{ NodeKind::Instrument, static_cast<int>(t), -1, { columnInstrument, y } };
+            const float rowH = std::max(NodeHeight(clip), NodeHeight(inst)) + 24.0f;
+            m_Nodes.push_back(clip);
+            m_Nodes.push_back(inst);
+            const auto& fxs = m_Session.Effects(t);
+            for (size_t e = 0; e < fxs.size(); ++e)
+                m_Nodes.push_back({ NodeKind::Effect, static_cast<int>(t), static_cast<int>(e),
+                                    { columnEffect0 + static_cast<float>(e) * effectStep, y + 12.0f } });
+            y += rowH;
         }
-        Node mixer{ NodeKind::Mixer, -1, { columnMixer, 0.0f } };
+        const float total = std::max(220.0f, y - 24.0f);
+        Node mixer{ NodeKind::Mixer, -1, -1, { columnMixer, 0.0f } };
         mixer.Position.y = std::max(0.0f, std::round((total - NodeHeight(mixer)) * 0.5f));
         m_Nodes.push_back(mixer);
-        m_Nodes.push_back({ NodeKind::Output, -1, { columnOutput, mixer.Position.y + 10.0f } });
+        m_Nodes.push_back({ NodeKind::Output, -1, -1, { columnOutput, mixer.Position.y + 10.0f } });
 
-        // Keep where the user put the nodes (and which were folded) when only an instrument changed.
+        // Keep where the user put the nodes (and which were folded) when only an instrument or dial changed.
         if (!fit)
             for (Node& node : m_Nodes)
                 for (const Node& before : old)
-                    if (before.Kind == node.Kind && before.Track == node.Track)
+                    if (before.Kind == node.Kind && before.Track == node.Track && before.EffectIndex == node.EffectIndex)
                     {
                         node.Position = before.Position;
                         node.Collapsed = before.Collapsed;
@@ -279,10 +336,10 @@ namespace NoxStudio
     NoxUI::UIVec2 StudioGraphView::ToScreen(const NoxUI::UIVec2& graph) const { return GetBounds().Min + m_Pan + graph * m_Zoom; }
     NoxUI::UIVec2 StudioGraphView::ToGraph(const NoxUI::UIVec2& screen) const { return (screen - GetBounds().Min - m_Pan) / m_Zoom; }
 
-    int StudioGraphView::FindNode(NodeKind kind, int track) const
+    int StudioGraphView::FindNode(NodeKind kind, int track, int effectIndex) const
     {
         for (size_t i = 0; i < m_Nodes.size(); ++i)
-            if (m_Nodes[i].Kind == kind && m_Nodes[i].Track == track)
+            if (m_Nodes[i].Kind == kind && m_Nodes[i].Track == track && m_Nodes[i].EffectIndex == effectIndex)
                 return static_cast<int>(i);
         return -1;
     }
@@ -299,20 +356,26 @@ namespace NoxStudio
 
     void StudioGraphView::OnPoll()
     {
-        if (m_Nodes.size() != m_Session.TrackCount() * 2 + 3)
+        if (m_Nodes.size() != ExpectedNodeCount())
             Rebuild(true);
         if (m_FitPending)
             FitView(m_FitMinZoom);
         // The lights: on while the track sounds (its meter above -50 dBFS).
         for (size_t t = 0; t < m_Lights.size(); ++t)
             m_Lights[t] = TrackLevel && TrackLevel(t) > 0.00316f ? 1 : 0;
-        // The values the nodes show (dials, gain, mute, solo, instruments): repaint when any changes.
+        // The values the nodes show (dials, effects, gain, mute, solo, instruments): repaint when any changes.
         uint64_t h = 1469598103934665603ull;
         auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
         for (size_t t = 0; t < m_Session.TrackCount(); ++t)
         {
             for (float v : m_Session.DialValues(t))
                 mix(static_cast<uint64_t>(std::llround(v * 100000.0f)));
+            for (const TrackEffect& fx : m_Session.Effects(t))
+            {
+                mix(std::hash<std::string>{}(fx.Type));
+                for (float v : fx.Dials)
+                    mix(static_cast<uint64_t>(std::llround(v * 100000.0f)));
+            }
             const NoxAudio::MusicTrack& track = m_Session.Track(t);
             mix(static_cast<uint64_t>(std::llround(track.GainDb * 1000.0f)));
             mix(track.Mute ? 3 : 5);
@@ -379,8 +442,19 @@ namespace NoxStudio
             const int clip = FindNode(NodeKind::Clip, static_cast<int>(t));
             const int instrument = FindNode(NodeKind::Instrument, static_cast<int>(t));
             wire(PinPosition(onPlay, false, 0), PinPosition(clip, true, 0), PinType::Trigger);
-            wire(PinPosition(clip, false, 0), PinPosition(instrument, true, 0), PinType::Notes); // (every note: chords play)
-            wire(PinPosition(instrument, false, 0), PinPosition(mixerNode, true, static_cast<int>(t)), PinType::Audio);
+            wire(PinPosition(clip, false, 0), PinPosition(instrument, true, 0), PinType::Notes);
+            int prev = instrument;
+            const auto& fxs = m_Session.Effects(t);
+            for (size_t e = 0; e < fxs.size(); ++e)
+            {
+                const int fxNode = FindNode(NodeKind::Effect, static_cast<int>(t), static_cast<int>(e));
+                if (fxNode >= 0)
+                {
+                    wire(PinPosition(prev, false, 0), PinPosition(fxNode, true, 0), PinType::Audio);
+                    prev = fxNode;
+                }
+            }
+            wire(PinPosition(prev, false, 0), PinPosition(mixerNode, true, static_cast<int>(t)), PinType::Audio);
         }
         wire(PinPosition(mixerNode, false, 0), PinPosition(outputNode, true, 0), PinType::Audio);
         wire(PinPosition(mixerNode, false, 1), PinPosition(outputNode, true, 1), PinType::Audio);
@@ -400,11 +474,13 @@ namespace NoxStudio
             d.AddRoundedRect(p0, p1, body, glm::vec4(radius), selected ? 2.0f : 1.0f, selected ? selectedEdge : border, shadow,
                              { 0.0f, 6.0f * z }, 16.0f * z);
             const char* headerToken = node.Kind == NodeKind::Instrument ? "StudioNodeSource"
+                                    : node.Kind == NodeKind::Effect     ? "StudioNodeEffect"
                                     : node.Kind == NodeKind::Mixer      ? "StudioNodeMixer"
                                     : node.Kind == NodeKind::Output     ? "StudioNodeOutput"
                                                                         : "StudioNodeEvent";
             const float inner = selected ? 2.0f : 1.0f;
-            d.AddRoundedRect({ p0.x + inner, p0.y + inner }, { p1.x - inner, p0.y + kHeader * z }, Token(theme, headerToken, { 0.25f, 0.42f, 0.66f, 1.0f }),
+            d.AddRoundedRect({ p0.x + inner, p0.y + inner }, { p1.x - inner, p0.y + kHeader * z },
+                             Token(theme, headerToken, node.Kind == NodeKind::Effect ? glm::vec4{ 0.42f, 0.28f, 0.58f, 1.0f } : glm::vec4{ 0.25f, 0.42f, 0.66f, 1.0f }),
                              { radius - inner, radius - inner, 0.0f, 0.0f });
 
             std::string name;
@@ -413,10 +489,22 @@ namespace NoxStudio
             case NodeKind::OnPlay: name = "On Play"; break;
             case NodeKind::Clip: name = "Note Clip"; break;
             case NodeKind::Instrument: name = m_Session.Track(track).Drums ? std::string(StudioSession::kDrumKit) : m_Session.Track(track).Instrument; break;
+            case NodeKind::Effect:
+                name = (node.EffectIndex >= 0 && static_cast<size_t>(node.EffectIndex) < m_Session.Effects(track).size())
+                    ? m_Session.Effects(track)[static_cast<size_t>(node.EffectIndex)].Type
+                    : std::string("Effect");
+                break;
             case NodeKind::Mixer: name = "Mixer"; break;
             case NodeKind::Output: name = "Output"; break;
             }
             d.AddText(name, bold, { p0.x + 10.0f * z, p0.y + (kHeader - kTitleFont) * 0.5f * z - 1.0f * z }, kTitleFont * z, title);
+            if (node.Kind == NodeKind::Effect)
+            {
+                // Close (x) button on the right of the Effect header
+                const NoxUI::UIVec2 xc{ p1.x - 14.0f * z, p0.y + kHeader * 0.5f * z };
+                CenteredText(d, "x", bold, kSmallFont * z, xc, xc.y - kSmallFont * 0.5f * z - 1.0f * z, title);
+                m_Hits.push_back({ { { xc.x - 9.0f * z, p0.y }, { xc.x + 9.0f * z, p0.y + kHeader * z } }, HitKind::RemoveEffect, index, node.EffectIndex });
+            }
             if (node.Kind == NodeKind::Clip || node.Kind == NodeKind::Instrument)
             {
                 // The track's name after the title (muted), the instrument's light and the fold arrow on the right.
@@ -460,8 +548,8 @@ namespace NoxStudio
                 for (size_t r = 0; r < ins.size(); ++r)
                 {
                     const NoxUI::UIVec2 at = PinPosition(index, true, static_cast<int>(r));
-                    const bool wired = node.Kind == NodeKind::Instrument || (node.Kind == NodeKind::Clip && r == 0) ||
-                                       (node.Kind == NodeKind::Output && r < 2);
+                    const bool wired = node.Kind == NodeKind::Instrument || node.Kind == NodeKind::Effect ||
+                                       (node.Kind == NodeKind::Clip && r == 0) || (node.Kind == NodeKind::Output && r < 2);
                     pin(at, ins[r].Type, wired);
                     d.AddText(ins[r].Name, font, { at.x + 12.0f * z, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, label);
                 }
@@ -475,7 +563,10 @@ namespace NoxStudio
                 }
             }
 
-            const float contentTop = p0.y + (kHeader + (node.Kind == NodeKind::Clip ? kClipRows : kInstrumentRows) * kRow) * z;
+            const int pinRowCount = node.Kind == NodeKind::Clip ? kClipRows
+                                  : node.Kind == NodeKind::Instrument ? kInstrumentRows
+                                  : node.Kind == NodeKind::Effect ? 1 : 0;
+            const float contentTop = p0.y + (kHeader + static_cast<float>(pinRowCount) * kRow) * z;
             if (node.Kind == NodeKind::Instrument)
             {
                 // Voices (how many notes sound at once) and Mode (Poly / Mono / Legato): NoxAudio's Instrument node's properties.
@@ -572,17 +663,20 @@ namespace NoxStudio
                 const InstrumentInfo* info = t.Drums ? nullptr : FindStudioInstrument(t.Instrument);
                 if (info && !info->Dials.empty())
                 {
-                    // Up to four small dials across the node (concept D's): arc, label, value.
+                    // All dials on the node in clean rows of 4: arc, knob, label, value.
                     const std::vector<float>& values = m_Session.DialValues(track);
-                    const size_t count = std::min<size_t>(4, info->Dials.size());
+                    const size_t totalDials = info->Dials.size();
                     const float cellW = (NodeWidth(node) - 16.0f) / 4.0f * z;
-                    const float startX = p0.x + 8.0f * z + (4.0f - static_cast<float>(count)) * cellW * 0.5f;
-                    for (size_t k = 0; k < count; ++k)
+                    for (size_t k = 0; k < totalDials; ++k)
                     {
+                        const size_t row = k / 4;
+                        const size_t col = k % 4;
+                        const size_t rowCount = std::min<size_t>(4, totalDials - row * 4);
+                        const float startX = p0.x + 8.0f * z + (4.0f - static_cast<float>(rowCount)) * cellW * 0.5f;
                         const InstrumentDial& dial = info->Dials[k];
                         const float v = k < values.size() ? values[k] : dial.Default;
                         const float f = std::clamp((v - dial.Min) / std::max(1e-6f, dial.Max - dial.Min), 0.0f, 1.0f);
-                        const NoxUI::UIVec2 c{ startX + (static_cast<float>(k) + 0.5f) * cellW, contentTop + 20.0f * z };
+                        const NoxUI::UIVec2 c{ startX + (static_cast<float>(col) + 0.5f) * cellW, contentTop + (20.0f + static_cast<float>(row) * kDials) * z };
                         const float r = 13.0f * z;
                         DrawArc(d, c, r, 0.0f, 1.0f, 3.5f * z, Token(theme, "StudioDialTrack", { 0.16f, 0.19f, 0.25f, 1.0f }));
                         if (f > 0.001f)
@@ -601,11 +695,48 @@ namespace NoxStudio
                 }
                 else
                 {
-                    // The drum kit: which drum each of the clip's keys plays (NoxAudio::ChipDrumForKey).
                     std::vector<std::string> lines = t.Drums ? DrumLines(t) : std::vector<std::string>{ "This instrument has no dials." };
                     float y = contentTop + 8.0f * z;
                     for (size_t l = 0; l < lines.size() && l < 4; ++l, y += 15.0f * z)
                         d.AddText(lines[l], font, { p0.x + 12.0f * z, y }, kSmallFont * z, label);
+                }
+            }
+            else if (node.Kind == NodeKind::Effect && !node.Collapsed)
+            {
+                const auto& fxs = m_Session.Effects(track);
+                if (node.EffectIndex >= 0 && static_cast<size_t>(node.EffectIndex) < fxs.size())
+                {
+                    const TrackEffect& fx = fxs[static_cast<size_t>(node.EffectIndex)];
+                    if (const EffectInfo* info = FindStudioEffect(fx.Type))
+                    {
+                        const size_t totalDials = info->Dials.size();
+                        const float cellW = (NodeWidth(node) - 16.0f) / 4.0f * z;
+                        for (size_t k = 0; k < totalDials; ++k)
+                        {
+                            const size_t row = k / 4;
+                            const size_t col = k % 4;
+                            const size_t rowCount = std::min<size_t>(4, totalDials - row * 4);
+                            const float startX = p0.x + 8.0f * z + (4.0f - static_cast<float>(rowCount)) * cellW * 0.5f;
+                            const InstrumentDial& dial = info->Dials[k];
+                            const float v = k < fx.Dials.size() ? fx.Dials[k] : dial.Default;
+                            const float f = std::clamp((v - dial.Min) / std::max(1e-6f, dial.Max - dial.Min), 0.0f, 1.0f);
+                            const NoxUI::UIVec2 c{ startX + (static_cast<float>(col) + 0.5f) * cellW, contentTop + (20.0f + static_cast<float>(row) * kDials) * z };
+                            const float r = 13.0f * z;
+                            DrawArc(d, c, r, 0.0f, 1.0f, 3.5f * z, Token(theme, "StudioDialTrack", { 0.16f, 0.19f, 0.25f, 1.0f }));
+                            if (f > 0.001f)
+                                DrawArc(d, c, r, 0.0f, f, 3.5f * z, { 0.72f, 0.52f, 0.95f, 1.0f });
+                            const float knob = r * 0.62f;
+                            d.AddRoundedRect(c - NoxUI::UIVec2{ knob, knob }, c + NoxUI::UIVec2{ knob, knob }, Token(theme, "StudioDialBody", { 0.18f, 0.2f, 0.26f, 1.0f }),
+                                             glm::vec4(knob));
+                            const float angle = 2.3561945f + f * 4.7123890f;
+                            const NoxUI::UIVec2 tip = c + NoxUI::UIVec2{ std::cos(angle), std::sin(angle) } * knob;
+                            d.AddBezier(c, (c + tip) * 0.5f, (c + tip) * 0.5f, tip, 1.8f * z, text);
+                            CenteredText(d, dial.Short, font, kSmallFont * z, c, c.y + r + 3.0f * z, label);
+                            CenteredText(d, FormatDialValue(dial, v), font, 9.5f * z, c, c.y + r + 3.0f * z + 12.5f * z, muted);
+                            m_Hits.push_back({ { { c.x - cellW * 0.5f, c.y - r - 4.0f * z }, { c.x + cellW * 0.5f, c.y + r + 28.0f * z } }, HitKind::Dial, index,
+                                               static_cast<int>(k) });
+                        }
+                    }
                 }
             }
             else if (node.Kind == NodeKind::Mixer)
@@ -621,8 +752,13 @@ namespace NoxStudio
                     if (silent)
                         nameColor.a *= 0.45f;
                     std::string trackName = t.Name;
-                    while (trackName.size() > 3 && NoxUI::UILabel::MeasureText(trackName, font, kFont * z).x > 52.0f * z)
-                        trackName = trackName.substr(0, trackName.size() - 2) + "\xE2\x80\xA6";
+                    if (NoxUI::UILabel::MeasureText(trackName, font, kFont * z).x > 52.0f * z)
+                    {
+                        while (trackName.size() > 1 &&
+                               NoxUI::UILabel::MeasureText(trackName + "\xE2\x80\xA6", font, kFont * z).x > 52.0f * z)
+                            trackName.pop_back();
+                        trackName += "\xE2\x80\xA6";
+                    }
                     d.AddText(trackName, font, { p0.x + 12.0f * z, at.y - kFont * 0.5f * z - 1.0f * z }, kFont * z, nameColor);
 
                     const float sx0 = p0.x + 70.0f * z, sx1 = p1.x - 118.0f * z;
@@ -718,10 +854,26 @@ namespace NoxStudio
             m_DragIndex = hit->Index;
             SetSliderFromX(static_cast<size_t>(hit->Index), e.Position.x, (e.Modifiers & NoxUI::UIMod::Shift) != 0, 0.0f);
             return true;
+        case HitKind::RemoveEffect:
+            if (OnEffectRemoved && node.EffectIndex >= 0)
+                OnEffectRemoved(track, static_cast<size_t>(node.EffectIndex));
+            return true;
         case HitKind::Dial:
             if (ctrl)
             {
-                if (const InstrumentInfo* info = FindStudioInstrument(m_Session.Track(track).Instrument))
+                if (node.Kind == NodeKind::Effect && node.EffectIndex >= 0)
+                {
+                    const auto& fxs = m_Session.Effects(track);
+                    if (static_cast<size_t>(node.EffectIndex) < fxs.size())
+                        if (const EffectInfo* info = FindStudioEffect(fxs[static_cast<size_t>(node.EffectIndex)].Type))
+                        {
+                            m_Session.SetEffectDial(track, static_cast<size_t>(node.EffectIndex), static_cast<size_t>(hit->Index),
+                                                    info->Dials[static_cast<size_t>(hit->Index)].Default);
+                            if (OnDialCommitted)
+                                OnDialCommitted(track);
+                        }
+                }
+                else if (const InstrumentInfo* info = FindStudioInstrument(m_Session.Track(track).Instrument))
                 {
                     m_Session.SetDial(track, static_cast<size_t>(hit->Index), info->Dials[static_cast<size_t>(hit->Index)].Default);
                     if (OnDialCommitted)
@@ -802,12 +954,27 @@ namespace NoxStudio
         {
             const Node& node = m_Nodes[static_cast<size_t>(m_DragNode)];
             const size_t track = static_cast<size_t>(node.Track);
+            const float fine = (e.Modifiers & NoxUI::UIMod::Shift) != 0 ? 0.1f : 1.0f;
+            if (node.Kind == NodeKind::Effect && node.EffectIndex >= 0)
+            {
+                const auto& fxs = m_Session.Effects(track);
+                if (static_cast<size_t>(node.EffectIndex) >= fxs.size())
+                    return true;
+                const TrackEffect& fx = fxs[static_cast<size_t>(node.EffectIndex)];
+                const EffectInfo* info = FindStudioEffect(fx.Type);
+                if (!info || m_DragIndex >= static_cast<int>(info->Dials.size()) || m_DragIndex >= static_cast<int>(fx.Dials.size()))
+                    return true;
+                const InstrumentDial& dial = info->Dials[static_cast<size_t>(m_DragIndex)];
+                const float value = fx.Dials[static_cast<size_t>(m_DragIndex)] - delta.y * fine * (dial.Max - dial.Min) / 140.0f;
+                m_Session.SetEffectDial(track, static_cast<size_t>(node.EffectIndex), static_cast<size_t>(m_DragIndex), value);
+                if (OnDialChanged)
+                    OnDialChanged(track);
+                return true;
+            }
             const InstrumentInfo* info = FindStudioInstrument(m_Session.Track(track).Instrument);
             if (!info || m_DragIndex >= static_cast<int>(info->Dials.size()))
                 return true;
             const InstrumentDial& dial = info->Dials[static_cast<size_t>(m_DragIndex)];
-            const float fine = (e.Modifiers & NoxUI::UIMod::Shift) != 0 ? 0.1f : 1.0f;
-            // 140 pixels up for the whole range (UIRotaryKnob's DragPixels), Shift ten times finer.
             const float value = m_Session.DialValues(track)[static_cast<size_t>(m_DragIndex)] - delta.y * fine * (dial.Max - dial.Min) / 140.0f;
             m_Session.SetDial(track, static_cast<size_t>(m_DragIndex), value);
             if (OnDialChanged)

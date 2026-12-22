@@ -27,6 +27,9 @@ namespace NoxStudio
         explicit StudioSession(StudioPlayer& player);
 
         // Replace the song. False with the reason (the old song stays).
+        static std::vector<std::string> DemoNames();
+        // Folder that holds assets/samples (the program's assets folder); demos that use real samples look there.
+        static void SetAssetRoot(const std::filesystem::path& root);
         bool LoadDemo(const std::string& name, std::string& outError);
         bool LoadMidi(const std::filesystem::path& path, std::string& outError);
         void SetSong(NoxAudio::MusicSong song);
@@ -61,7 +64,46 @@ namespace NoxStudio
         void SetDial(size_t track, size_t dial, float value);
         void ResetDials(size_t track);
 
+        // Per-track Effect Nodes chained between Instrument and Mixer on the Graph (EQ / Bass, Filter, Distortion, Bitcrusher, Reverb, Delay, Chorus, Phaser).
+        const std::vector<TrackEffect>& Effects(size_t track) const;
+        int AddEffect(size_t track, const std::string& effectType);
+        void RemoveEffect(size_t track, size_t effectIndex);
+        void SetEffectDial(size_t track, size_t effectIndex, size_t dial, float value);
+        void SetEffectBypass(size_t track, size_t effectIndex, bool bypass);
+
+        // Auditions a single note live through the player using the track's current instrument, dials, and effects.
+        void PreviewNote(size_t track, int32_t key, float velocity = 0.8f);
+
+        // Loads a .wav / .flac / .ogg / .mp3 / .vag sample clip onto a track and switches that track to the Sampler instrument.
+        // preShiftSemitones plays the clip that many semitones lower/higher before pitching (for notes far below the sample's root).
+        bool LoadSampleForTrack(size_t track, const std::filesystem::path& path, std::string& outError, float preShiftSemitones = 0.0f);
+        uint64_t TrackSampleId(size_t track) const;
+        float TrackSampleLoopStart(size_t track) const;
+
         // Renders the stems that are out of date and gives them to the player. Returns the seconds it took.
+        struct RenderJob
+        {
+            uint64_t Generation = 0;
+            NoxAudio::MusicSong Song;
+            std::vector<size_t> DirtyTracks;
+            std::vector<std::vector<float>> Dials;
+            std::vector<std::vector<TrackEffect>> Effects;
+            std::vector<uint64_t> Samples;
+            std::vector<float> SampleLoopStarts;
+            float SampleRate = 48000.0f;
+        };
+        struct RenderOutput
+        {
+            uint64_t Generation = 0;
+            std::vector<size_t> Tracks;
+            std::vector<std::shared_ptr<const Stem>> Stems;
+            std::vector<std::string> Warnings;
+            double Seconds = 0.0;
+        };
+        RenderJob PrepareRenderJob(uint64_t generation) const;
+        static RenderOutput ExecuteRenderJob(const RenderJob& job);
+        bool ApplyRenderOutput(RenderOutput&& out, uint64_t expectedGeneration);
+
         double RenderStems();
         bool StemsOutOfDate() const;
         const std::vector<std::string>& Warnings() const { return m_Warnings; }
@@ -115,6 +157,8 @@ namespace NoxStudio
         {
             NoxAudio::MusicSong Song;
             std::vector<std::vector<float>> Dials;
+            std::vector<std::vector<TrackEffect>> Effects;
+            std::vector<uint64_t> Samples;
             float MasterDb = 0.0f;
         };
         struct Step
@@ -136,6 +180,10 @@ namespace NoxStudio
         std::vector<std::shared_ptr<const Stem>> m_Stems;
         std::vector<bool> m_StemDirty;
         std::vector<std::vector<float>> m_Dials; // (per track)
+        std::vector<std::vector<TrackEffect>> m_Effects; // (per track)
+        std::vector<uint64_t> m_Samples; // (per track AudioClipId for Sampler)
+        std::vector<float> m_SampleLoopStarts; // (per track loop start in seconds)
+        uint64_t m_NextSampleId = 1000;
         std::vector<std::string> m_Warnings;
         uint64_t m_LengthFrames = 0;
         float m_MasterDb = 0.0f;

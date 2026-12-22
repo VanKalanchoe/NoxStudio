@@ -75,6 +75,9 @@ namespace NoxStudio
         void SetLoop(bool loop) { m_Loop.store(loop); }
         bool IsLooping() const { return m_Loop.load(); }
 
+        // Plays a short one-shot note preview (e.g. clicking a piano key in the Piano Roll), even while paused.
+        void PlayPreview(std::shared_ptr<const Stem> preview);
+
         // The highest peak and the RMS per channel since the last call (then cleared).
         MeterReading TakeTrackMeter(uint32_t index);
         MeterReading TakeMasterMeter();
@@ -109,6 +112,9 @@ namespace NoxStudio
 
         std::atomic<std::shared_ptr<const StemSet>> m_Stems;
         std::vector<std::shared_ptr<const StemSet>> m_Retired; // (UI thread only)
+        std::atomic<std::shared_ptr<const Stem>> m_Preview;
+        std::vector<std::shared_ptr<const Stem>> m_PreviewRetired; // (UI thread only)
+        std::atomic<uint64_t> m_PreviewPos{ 0 };
         std::atomic<uint64_t> m_LengthFrames{ 0 };
         std::atomic<uint64_t> m_LoopEnd{ 0 };
         std::atomic<uint64_t> m_Position{ 0 };

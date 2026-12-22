@@ -111,6 +111,8 @@ namespace
         int width = 1440;
         int height = 860;
         bool vsync = true;
+        bool profileStartup = false;
+        std::chrono::steady_clock::time_point appStartTime = std::chrono::steady_clock::now();
         bool needsResize = false;
         bool drawNext = true; // (the next frame is drawn even if the UI is idle: the swapchain is new)
         uint32_t frameNumber = 0;
@@ -205,8 +207,21 @@ namespace
 
     void InitUI(App& app)
     {
+        auto stamp = [&](const char* label, auto& prev)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (app.profileStartup)
+                std::fprintf(stdout, "[Startup] %-28s %6.1f ms (total %6.1f ms)\n", label,
+                             std::chrono::duration<double, std::milli>(now - prev).count(),
+                             std::chrono::duration<double, std::milli>(now - app.appStartTime).count());
+            prev = now;
+        };
+        auto t = std::chrono::steady_clock::now();
+
         NoxUI::SetLogCallback(OnUILog);
         NoxUI::UIFont::SetPathResolver(ResolveAssetPath);
+        if (const char* base = SDL_GetBasePath())
+            NoxUI::UIFont::SetCacheDirectory(std::filesystem::path(base) / "font_cache_noxstudio");
         NoxUI::UIFont::SetDefaultFontPath(ResolveAssetPath("assets/fonts/inter/Inter-Regular.ttf"));
         for (const char* weight : { "Regular", "Medium", "SemiBold", "Bold", "Italic" })
             NoxUI::UIFont::RegisterFontPath(weight, ResolveAssetPath(std::string("assets/fonts/inter/Inter-") + weight + ".ttf"));
@@ -217,6 +232,7 @@ namespace
         if (!app.theme->LoadFromFile(themePath))
             std::fprintf(stderr, "[NoxStudio] could not load the theme %s\n", themePath.string().c_str());
         app.uiContext.SetTheme(app.theme);
+        stamp("Theme + icon registration", t);
 
         NoxUI_ImplSDL3_Init(app.window, app.uiContext, nullptr);
         NoxUI_ImplNoxRHI_Init({
@@ -230,15 +246,27 @@ namespace
             .shaderPath = ResolveAssetPath("shaders/UIPrimitives.slang").string(),
             .viewportManager = nullptr
         });
+        stamp("NoxUI_ImplNoxRHI_Init", t);
+
         NoxUI::UIFont::GetDefault(); // (the default font's atlas built and uploaded before the first frame)
+        stamp("Font: Regular", t);
         for (const char* weight : { "Medium", "SemiBold", "Bold" })
+        {
             NoxUI::UIFont::GetFont(weight);
+            stamp(weight, t);
+        }
 
         app.session = std::make_unique<NoxStudio::StudioSession>(app.player);
+        NoxStudio::StudioSession::SetAssetRoot(ResolveAssetPath("assets"));
         NoxStudio::StudioWindowHost host;
         host.ShowOpenMidi = [&app]()
         {
             ShowOpen(app, kMidiFilters, 1, [&app](const std::filesystem::path& path) { app.studio->OpenMidi(path); });
+        };
+        host.ShowLoadSample = [&app]()
+        {
+            static const SDL_DialogFileFilter kSampleFilters[] = { { "Audio samples", "wav;flac;ogg;mp3;vag" } };
+            ShowOpen(app, kSampleFilters, 1, [&app](const std::filesystem::path& path) { app.studio->LoadSample(path); });
         };
         host.ShowExportWav = [&app]()
         {
@@ -258,14 +286,16 @@ namespace
         };
         app.studio = std::make_unique<NoxStudio::StudioWindow>(app.uiContext, *app.session, app.player, std::move(host));
         app.uiContext.SetRoot(app.studio->Root());
+        stamp("StudioWindow build", t);
 
         std::string error;
         if (!app.player.OpenDevice(kSampleRate, error))
             app.studio->SetStatus("No audio device: " + error + " (File > Export WAV still works)", true);
+        stamp("Audio OpenDevice", t);
         if (!app.startFile.empty())
             app.studio->OpenMidi(Utf8Path(app.startFile.c_str()));
         else
-            app.studio->SetStatus("Ready. File > Open Demo or File > Open MIDI... (or drop a .mid file on the window).");
+            app.studio->OpenDemo("PS1 Boot");
         app.uiInitialized = true;
     }
 
@@ -308,6 +338,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             app->api = NRI_GRAPHICS_API_D3D12;
         else if (std::strcmp(argv[i], "--vsync-off") == 0)
             app->vsync = false;
+        else if (std::strcmp(argv[i], "--profile-startup") == 0)
+            app->profileStartup = true;
         else if (argv[i][0] != '-')
             app->startFile = argv[i];
     }
@@ -330,6 +362,19 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
     }
     SDL_SetWindowMinimumSize(app->window, 900, 480);
     SDL_GetWindowSizeInPixels(app->window, &app->width, &app->height);
+    auto t0 = std::chrono::steady_clock::now();
+    auto stampInit = [&](const char* label)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (app->profileStartup)
+            std::fprintf(stdout, "[Startup] %-28s %6.1f ms (total %6.1f ms)\n", label,
+                         std::chrono::duration<double, std::milli>(now - t0).count(),
+                         std::chrono::duration<double, std::milli>(now - app->appStartTime).count());
+        t0 = now;
+    };
+    if (app->profileStartup)
+        std::fprintf(stdout, "[Startup] %-28s %6.1f ms\n", "SDL_Init + CreateWindow",
+                     std::chrono::duration<double, std::milli>(t0 - app->appStartTime).count());
 
     try
     {
@@ -339,14 +384,19 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
 #ifndef NDEBUG
         deviceDesc.enableValidation = true;
 #endif
-        deviceDesc.shaderCacheDir = "shader_cache_noxstudio";
+        const std::string shaderCachePath = SDL_GetBasePath()
+            ? (std::filesystem::path(SDL_GetBasePath()) / "shader_cache_noxstudio").string()
+            : std::string("shader_cache_noxstudio");
+        deviceDesc.shaderCacheDir = shaderCachePath.c_str();
         deviceDesc.logCallback = OnNriLog;
         app->device = nri::createDevice(deviceDesc);
+        stampInit("nri::createDevice");
         app->swapchain = nri::createSwapchain(app->device, {
             .width = static_cast<uint32_t>(app->width),
             .height = static_cast<uint32_t>(app->height),
             .vsync = app->vsync
         });
+        stampInit("nri::createSwapchain");
         app->resourceHeap = app->device.createDescriptorHeap({
             .type = NRI_DESCRIPTOR_HEAP_RESOURCE,
             .maxBufferDescriptors = 128,
@@ -365,6 +415,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv)
             .samplers = { sampler }
         });
         app->renderGraph.Initialize(app->device, app->resourceHeap, kFramesInFlight);
+        stampInit("Heaps + RenderGraph");
         InitUI(*app);
     }
     catch (const std::exception& e)
@@ -409,8 +460,10 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (ext == ".mid" || ext == ".midi")
                 app.studio->OpenMidi(path);
+            else if (ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3" || ext == ".vag")
+                app.studio->LoadSample(path);
             else
-                app.studio->SetStatus("Only MIDI files (.mid, .midi) can be opened: " + path.filename().string(), true);
+                app.studio->SetStatus("Drop a MIDI (.mid) or audio sample (.wav, .flac, .ogg, .mp3, .vag): " + path.filename().string(), true);
         }
         break;
     case SDL_EVENT_KEY_DOWN:
@@ -470,6 +523,8 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         // The UI first: an idle frame (nothing changed, the draw list as it was) needs no GPU work at all -- the window keeps showing
         // the last picture. Playing, the playhead and meters change every frame.
         NoxUI_ImplSDL3_NewFrame(app.uiContext, nullptr);
+        if (app.studio && app.studio->IsRendering())
+            app.uiContext.RequestRedraw();
         app.uiContext.UpdateAndRender(app.drawList, { static_cast<float>(extent.width), static_cast<float>(extent.height) }, dt);
         if (app.uiContext.WasLastFrameSkipped() && !app.drawNext)
         {
@@ -512,6 +567,15 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         if (app.swapchain.present(frameSlot, imageIndex) == NRI_FRAME_RESULT_RESIZE_REQUIRED)
             app.needsResize = true;
         ++app.frameNumber;
+        if (app.profileStartup)
+        {
+            const auto tDone = std::chrono::steady_clock::now();
+            std::fprintf(stdout, "[Startup] Frame %-22u total %6.1f ms\n", app.frameNumber,
+                         std::chrono::duration<double, std::milli>(tDone - app.appStartTime).count());
+            std::fflush(stdout);
+            if (app.frameNumber >= 2)
+                return SDL_APP_SUCCESS;
+        }
         // Both frames in flight show the new picture before the window may stop drawing.
         app.drawNext = app.frameNumber % kFramesInFlight != 0 && app.drawNext;
     }

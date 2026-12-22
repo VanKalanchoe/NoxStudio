@@ -4,6 +4,8 @@
 #include "Studio/StudioPlayer.h"
 #include "Studio/StudioSession.h"
 
+#include <NoxAudio/AudioClip.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -216,13 +218,13 @@ namespace
         CHECK(session.LoadDemo("Ode to Joy", error)); // (Flute, Triangle Bass)
         session.RenderStems();
 
-        // The Flute's dials sit on its real pins, with the Flute node's own ranges and the values the instrument uses.
+        // The Flute's dials sit on its real pins, with the Flute node's own ranges and the values the instrument uses (+ Bass EQ).
         const InstrumentInfo* flute = FindStudioInstrument("Flute");
-        CHECK(flute && flute->Dials.size() == 4);
+        CHECK(flute && flute->Dials.size() == 5);
         CHECK(flute->Dials[0].Pin == "Breath Noise" && flute->Dials[0].Min == 0.0f && flute->Dials[0].Max == 0.4f);
         CHECK(std::fabs(flute->Dials[0].Default - 0.15f) < 1e-6f);
         CHECK(flute->Dials[3].Pin == "Jet Ratio" && std::fabs(flute->Dials[3].Default - 0.32f) < 1e-6f);
-        CHECK(session.DialValues(0).size() == 4 && session.DialValues(0)[0] == flute->Dials[0].Default);
+        CHECK(session.DialValues(0).size() == 5 && session.DialValues(0)[0] == flute->Dials[0].Default);
         const InstrumentInfo* lead = FindStudioInstrument("Square Lead");
         CHECK(lead && lead->Dials[0].Pin == "Attack Time" && std::fabs(lead->Dials[0].Default - 0.004f) < 1e-6f);
         const InstrumentInfo* bell = FindStudioInstrument("Glass Bell");
@@ -247,7 +249,7 @@ namespace
 
         // A new instrument takes its own dials; the drum kit has none.
         session.SetInstrument(0, "Soft Pad");
-        CHECK(session.DialValues(0).size() == 4);
+        CHECK(session.DialValues(0).size() == 5);
         session.SetInstrument(0, StudioSession::kDrumKit);
         CHECK(session.DialValues(0).empty());
         session.SetSolo(0, false);
@@ -335,7 +337,7 @@ namespace
         session.Commit("Tempo");
         session.SetSolo(2, true);
         CHECK(session.Undo() && session.Song().Tempo == 140.0);
-        CHECK(session.Undo() && session.Track(0).Instrument == "Square Lead" && session.DialValues(0).size() == 4);
+        CHECK(session.Undo() && session.Track(0).Instrument == "Square Lead" && session.DialValues(0).size() == 5);
         CHECK(session.Undo() && session.Track(1).GainDb == bassGain);
         CHECK(!session.Undo());
         CHECK(session.AnySolo());
@@ -349,7 +351,7 @@ namespace
         // Tracks: add, delete, undo brings the deleted one back with its notes.
         const size_t count = session.TrackCount();
         const int added = session.AddTrack("Glass Bell");
-        CHECK(added == static_cast<int>(count) && session.TrackCount() == count + 1 && session.DialValues(count).size() == 2);
+        CHECK(added == static_cast<int>(count) && session.TrackCount() == count + 1 && session.DialValues(count).size() == 3);
         session.Commit("Add Track");
         const uint64_t tracksBefore = session.TracksRevision();
         session.DeleteTrack(0);
@@ -360,9 +362,9 @@ namespace
         session.RenderStems();
         CHECK(!session.StemsOutOfDate());
 
-        // A new song: one empty Square Lead track; nothing to undo.
+        // A new song: one empty Grand Piano track; nothing to undo.
         session.NewSong();
-        CHECK(session.TrackCount() == 1 && session.Track(0).Notes.empty() && session.Track(0).Instrument == "Square Lead");
+        CHECK(session.TrackCount() == 1 && session.Track(0).Notes.empty() && session.Track(0).Instrument == "Grand Piano");
         CHECK(!session.CanUndo());
         session.RenderStems();
         session.SetNotes(0, { { 0.0, 1.0, 60, 0.8f }, { 1.0, 1.0, 64, 0.8f } });
@@ -406,6 +408,73 @@ namespace
         CHECK(!session.LoadDemo("No Such Song", error) && !error.empty());
         CHECK(session.TrackCount() == 4); // (the old song stays)
         std::filesystem::remove_all(folder);
+    }
+
+    void TestStudioLibraryAndPS1Boot()
+    {
+        std::printf("[Test] new studio instruments, Bass dial, PS1 Boot demo, and MIDI upgrade ...\n");
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+
+        // Every instrument in StudioInstrumentList renders cleanly with audible audio.
+        CHECK(StudioInstrumentList().size() >= 18);
+        for (const InstrumentInfo& info : StudioInstrumentList())
+        {
+            session.NewSong();
+            session.SetInstrument(0, info.Name);
+            const int32_t key = info.Drums ? 36 : (info.Category == "Bass" ? 36 : 60);
+            session.SetNotes(0, { { 0.0, 1.0, key, 0.85f } });
+            session.RenderStems();
+            CHECK(session.Warnings().empty());
+            const std::vector<float> audio = MixAll(player, session.LengthFrames());
+            CHECK(ChannelPeak(audio, 0) > 0.01f);
+
+            // Turning the first dial (e.g. Bass) measurably changes the sound on melodic instruments.
+            if (!info.Drums && !info.Dials.empty())
+            {
+                const float alt = info.Dials[0].Default < (info.Dials[0].Min + info.Dials[0].Max) * 0.5f
+                    ? info.Dials[0].Max
+                    : info.Dials[0].Min;
+                session.SetDial(0, 0, alt);
+                session.RenderStems();
+                CHECK(session.Warnings().empty());
+                const std::vector<float> tweaked = MixAll(player, session.LengthFrames());
+                CHECK(MaxDifference(audio, tweaked, std::min(audio.size(), tweaked.size())) > 1e-4f);
+            }
+        }
+
+        // PS1 Boot demo loads, has 3 tracks (Sub Bass, SCE Pad, PS Chimes with Auto-Pan + Reverb), renders cleanly with zero clipping.
+        CHECK(session.LoadDemo("PS1 Boot", error));
+        CHECK(session.TrackCount() >= 3);
+        CHECK(session.Effects(2).size() >= 2); // Auto-Pan + Reverb
+        session.RenderStems();
+        CHECK(session.Warnings().empty());
+        const std::vector<float> ps1 = MixAll(player, session.LengthFrames());
+        CHECK(ChannelPeak(ps1, 0) > 0.1f && ChannelPeak(ps1, 0) <= 1.0f);
+        CHECK(ChannelPeak(ps1, 1) > 0.1f && ChannelPeak(ps1, 1) <= 1.0f);
+        CHECK(session.FramesToSeconds(session.LengthFrames()) > 12.0);
+
+        // Effect Nodes: attaching Bitcrusher / Distortion / EQ changes the rendered audio and supports Undo/Redo.
+        session.NewSong();
+        session.SetNotes(0, { { 0.0, 1.0, 60, 0.85f } });
+        session.RenderStems();
+        const std::vector<float> dry = MixAll(player, session.LengthFrames());
+        CHECK(session.AddEffect(0, "Bitcrusher") == 0);
+        session.SetEffectDial(0, 0, 0, 3.0f); // 3 bits
+        session.Commit("Add Bitcrusher");
+        session.RenderStems();
+        CHECK(session.Warnings().empty());
+        const std::vector<float> crushed = MixAll(player, session.LengthFrames());
+        CHECK(MaxDifference(dry, crushed, std::min(dry.size(), crushed.size())) > 1e-3f);
+        CHECK(session.Undo() && session.Effects(0).empty());
+        CHECK(session.Redo() && session.Effects(0).size() == 1);
+
+        // Live Piano Key Preview plays cleanly even while paused.
+        session.PreviewNote(0, 64, 0.8f);
+        std::vector<float> previewBuf(512 * 2, 0.0f);
+        player.Pull(previewBuf.data(), 512);
+        CHECK(ChannelPeak(previewBuf, 0) > 1e-3f);
     }
 }
 
@@ -481,8 +550,49 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    // Utility: NoxStudioTests --decode <in.flac|wav|mp3|ogg> <out.wav>  (for comparing renders with reference audio)
+    if (argc >= 4 && std::string(argv[1]) == "--decode")
+    {
+        NoxAudio::Ref<NoxAudio::AudioClip> clip = NoxAudio::AudioClip::Load(argv[2], NoxAudio::AudioLoadType::DecompressOnLoad);
+        if (!clip)
+        {
+            std::fprintf(stderr, "could not decode %s\n", argv[2]);
+            return 2;
+        }
+        std::string error;
+        const bool ok = NoxAudio::WriteWav16(argv[3], clip->GetSamples(), clip->GetChannels(), clip->GetSampleRate(), error);
+        std::printf("%s: %u Hz, %u ch, %.2f s\n", argv[2], clip->GetSampleRate(), clip->GetChannels(), clip->GetDuration());
+        return ok ? 0 : 3;
+    }
+    // Utility: NoxStudioTests --render-demo <name> <out.wav>
+    if (argc >= 4 && std::string(argv[1]) == "--render-demo")
+    {
+        StudioSession::SetAssetRoot(std::filesystem::path(argv[0]).parent_path() / "assets");
+        StudioPlayer player;
+        StudioSession session(player);
+        std::string error;
+        if (!session.LoadDemo(argv[2], error))
+        {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 2;
+        }
+        const double renderSec = session.RenderStems();
+        if (argc >= 6 && std::string(argv[4]) == "--solo")
+            for (size_t t = 0; t < session.TrackCount(); ++t)
+                session.SetMute(t, static_cast<int>(t) != std::atoi(argv[5]));
+        float peak = 0.0f;
+        if (!session.ExportWav(argv[3], error, &peak))
+        {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 3;
+        }
+        std::printf("rendered %s: %.2f s, peak %.3f (RenderStems %.0f ms)\n", argv[2], session.FramesToSeconds(session.LengthFrames()), peak, renderSec * 1000.0);
+        return 0;
+    }
+    // Samples live in the assets folder next to the program (CMake copies it there when NoxStudio is built).
+    StudioSession::SetAssetRoot(std::filesystem::path(argv[0]).parent_path() / "assets");
     std::printf("=== NoxStudio tests ===\n");
     TestStemsMatchRenderSong();
     TestSoloAndPan();
@@ -492,6 +602,7 @@ int main()
     TestEditingAndUndo();
     TestChordsAndVoices();
     TestExport();
+    TestStudioLibraryAndPS1Boot();
     if (g_Failures == 0)
     {
         std::printf("=== ALL NOXSTUDIO TESTS PASSED ===\n");

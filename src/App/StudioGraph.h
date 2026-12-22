@@ -27,7 +27,7 @@ namespace NoxStudio
     public:
         NOXUI_STATE_HASH(StudioGraphView)
 
-        enum class NodeKind : uint8_t { OnPlay, Clip, Instrument, Mixer, Output };
+        enum class NodeKind : uint8_t { OnPlay, Clip, Instrument, Effect, Mixer, Output };
 
         StudioGraphView(StudioSession& session, StudioPlayer& player);
 
@@ -52,6 +52,8 @@ namespace NoxStudio
         std::function<void(size_t track)> OnDialCommitted;
         // Voices or Mode changed on an instrument node (one undo step; the track's stem is out of date: render it).
         std::function<void(size_t track, const std::string& what)> OnSoundCommitted;
+        // An effect node's × remove button was clicked.
+        std::function<void(size_t track, size_t effectIndex)> OnEffectRemoved;
         // A finished change on the Mixer node (a slider let go, Ctrl+click 0 dB, Mute): one undo step.
         std::function<void(const std::string& what)> OnMixCommitted;
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
@@ -74,10 +76,11 @@ namespace NoxStudio
         {
             NodeKind Kind = NodeKind::OnPlay;
             int Track = -1;
+            int EffectIndex = -1;
             NoxUI::UIVec2 Position{ 0.0f, 0.0f }; // graph space (pixels at zoom 1), top-left
             bool Collapsed = false;
         };
-        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode };
+        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode, RemoveEffect };
         struct Hit
         {
             NoxUI::UIRect Rect;
@@ -91,7 +94,8 @@ namespace NoxStudio
         float NodeHeight(const Node& node) const;
         NoxUI::UIVec2 ToScreen(const NoxUI::UIVec2& graph) const;
         NoxUI::UIVec2 ToGraph(const NoxUI::UIVec2& screen) const;
-        int FindNode(NodeKind kind, int track) const;
+        int FindNode(NodeKind kind, int track, int effectIndex = -1) const;
+        size_t ExpectedNodeCount() const;
         // A pin's screen position: `input` pins on the left edge, outputs on the right, at their row.
         NoxUI::UIVec2 PinPosition(int nodeIndex, bool input, int row) const;
         void SetSliderFromX(size_t track, float x, bool fine, float dx);

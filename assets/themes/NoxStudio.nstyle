@@ -2343,16 +2343,163 @@ styles:
     fill: "$Surface3"
     text_color: "$Text"
 
-  # ---- NoxStudio (src/App/StudioWindow.cpp; concept D) ----
-  # The window: cards on the tab rows' darker colour, 6 apart (the editor's lifted panels).
+  # ---- NoxStudio (src/App/StudioWindow.cpp; sleek 1-panel workstation) ----
   StudioRoot:
     fill: "$TabRow"
     border_thickness: 0
     corner_radius: 0
     padding: 0
   StudioBody:
-    padding: 6
+    padding: 4
+    gap: 0
+  StudioUnifiedPanel:
+    fill: "$Surface0"
+    border_color: "$Border"
+    border_thickness: 1
+    corner_radius: 6
+    padding: 0
+  StudioTopBar:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 0
+    padding: [10, 4]
+    gap: 10
+  StudioSongTitle:
+    font_size: 15
+    font: SemiBold
+    text_color: "$Text"
+    padding: [4, 0, 8, 0]
+  ".StudioAddDrop":
+    width: 156
+    height: 30
+    font_size: 13
+  StudioInspector:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 0
+    padding: 0
+  ".StudioInspectorWidth":
+    width: 300
+  StudioInspectorInner:
+    padding: [12, 10]
+    gap: 8
+  StudioDialGrid:
+    gap: 12
+    padding: [4, 6]
+  ".StudioTopMeter":
+    width: 72
+    height: 12
+  ".StudioTopMaster":
+    width: 78
+  StudioWorkspace:
+    padding: 0
+    gap: 0
+  StudioSidebar:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 0
+    padding: 8
     gap: 6
+  ".StudioPaletteWidth":
+    width: 218
+  StudioPaletteFxDot:
+    fill: "#B885F2"
+    border_thickness: 0
+    corner_radius: 2
+    width: 4
+  StudioPaletteInstDot:
+    fill: "$Accent"
+    border_thickness: 0
+    corner_radius: 2
+    width: 4
+  ".StudioPaletteSection":
+    padding: [0, 10, 0, 2]
+  ".StudioSidebarWidth":
+    width: 268
+  StudioSidebarHeader:
+    padding: [4, 2]
+    gap: 4
+  StudioSidebarCount:
+    font_size: 12
+    font: SemiBold
+    text_color: "$TextMuted"
+    padding: [6, 0]
+  StudioTrackScroll:
+    padding: 0
+  StudioTrackRow:
+    fill: "$Surface0"
+    border_thickness: 0
+    corner_radius: 5
+    padding: [6, 6]
+    gap: 6
+  "StudioTrackRow.hover":
+    fill: "$Surface1"
+  "StudioTrackRow.on":
+    fill: "$Surface2"
+  "StudioTrackRow.on:hover":
+    fill: "$Surface2"
+  StudioTrackAccent:
+    fill: "$PropertyLabel"
+    border_thickness: 0
+    corner_radius: 2
+    width: 4
+  "StudioTrackAccent.StudioTrack0":
+    fill: "$StudioTrack0"
+  "StudioTrackAccent.StudioTrack1":
+    fill: "$StudioTrack1"
+  "StudioTrackAccent.StudioTrack2":
+    fill: "$StudioTrack2"
+  "StudioTrackAccent.StudioTrack3":
+    fill: "$StudioTrack3"
+  "StudioTrackAccent.StudioTrack4":
+    fill: "$StudioTrack4"
+  "StudioTrackAccent.StudioTrack5":
+    fill: "$StudioTrack5"
+  StudioTrackName:
+    font_size: 13.5
+    font: SemiBold
+    text_color: "$Text"
+  StudioTrackSub:
+    font_size: 11.5
+    text_color: "$TextMuted"
+  ".StudioMiniMeter":
+    width: 6
+    height: 26
+  ".StudioTrackBtn":
+    height: 24
+    padding: [6, 0]
+    font_size: 12
+  StudioAddBar:
+    fill: "$Surface0"
+    border_thickness: 0
+    corner_radius: 5
+    padding: 4
+    gap: 4
+  StudioStage:
+    fill: "$Surface0"
+    border_thickness: 0
+    corner_radius: 0
+    padding: 0
+  StudioRackHost:
+    fill: "$WorkArea"
+    border_thickness: 0
+    corner_radius: 0
+    padding: 0
+  ".StudioRackAboutWidth":
+    width: 310
+  StudioRackBadge:
+    font_size: 11.5
+    font: SemiBold
+    text_color: "$Accent"
+    padding: [4, 0]
+  ".StudioVoicesScalar":
+    width: 56
+    height: 28
+    font_size: 13
+  ".StudioModeDrop":
+    width: 90
+    height: 28
+    font_size: 13
   StudioBottom:
     padding: 0
     gap: 6

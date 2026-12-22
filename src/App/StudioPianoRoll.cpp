@@ -366,8 +366,14 @@ namespace NoxStudio
             m_Origin = m_Notes;
             return true;
         }
+        if (a.Keys.Contains(e.Position))
+        {
+            const int key = std::clamp(KeyAt(e.Position.y), 0, 127);
+            m_Session.PreviewNote(static_cast<size_t>(m_Track), key, 0.85f);
+            return true;
+        }
         if (!a.Roll.Contains(e.Position))
-            return a.Keys.Contains(e.Position);
+            return false;
 
         if (hit >= 0)
         {
@@ -406,6 +412,7 @@ namespace NoxStudio
             m_Grab = static_cast<int>(m_Notes.size()) - 1;
             m_Origin = m_Notes;
             m_Changed = true;
+            m_Session.PreviewNote(static_cast<size_t>(m_Track), note.Key, note.Velocity);
             return true;
         }
         if (!add)
