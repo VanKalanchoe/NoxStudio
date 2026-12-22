@@ -4,3 +4,5 @@ out/
 .idea/
 *.user
 shader_cache_noxstudio/
+font_cache_noxstudio/
+assets/samples/ps1/
