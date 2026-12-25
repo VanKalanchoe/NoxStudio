@@ -13,6 +13,16 @@ namespace NoxStudio
     {
         constexpr uint64_t kDoubleClickMs = 350; // (NoxUI's own double-click time, UIThumbnail / UICurveEditor)
 
+        glm::vec4 HexColor(uint32_t rgb, float alpha = 1.0f)
+        {
+            return {
+                static_cast<float>((rgb >> 16) & 0xFF) / 255.0f,
+                static_cast<float>((rgb >> 8) & 0xFF) / 255.0f,
+                static_cast<float>(rgb & 0xFF) / 255.0f,
+                alpha
+            };
+        }
+
         glm::vec4 Token(const NoxUI::UITheme& theme, std::string_view name, glm::vec4 fallback)
         {
             const NoxUI::UIColor c = theme.GetToken(name, { fallback.r, fallback.g, fallback.b, fallback.a });
@@ -72,7 +82,7 @@ namespace NoxStudio
         const NoxUI::UIRect& b = GetBounds();
         const NoxUI::UIStyleBox& style = GetResolvedStyle();
         const float keysW = style.Metric("keys_width", 64.0f);
-        const float rulerH = style.Metric("ruler_height", 22.0f);
+        const float rulerH = std::max(24.0f, style.Metric("ruler_height", 24.0f));
         const float laneH = std::min(style.Metric("velocity_height", 56.0f), b.Height() * 0.35f);
         Areas a;
         a.Ruler = { { b.Min.x + keysW, b.Min.y }, { b.Max.x, b.Min.y + rulerH } };
@@ -332,7 +342,7 @@ namespace NoxStudio
         const int hit = HitNote(e.Position, &zone);
         if (e.Button == 3)
         {
-            // Right-click a note: delete it (LMMS, FL Studio).
+            // Right-click a note: delete it.
             if (hit >= 0)
             {
                 SelectOnly(hit);
@@ -381,7 +391,7 @@ namespace NoxStudio
         {
             if (twice)
             {
-                // Double-click a note: delete it (Ableton Live).
+                // Double-click a note: delete it.
                 SelectOnly(hit);
                 DeleteSelected();
                 return true;
@@ -721,77 +731,156 @@ namespace NoxStudio
         const float rowH = RowHeight();
         const bool drums = IsDrums();
 
-        const glm::vec4 line = Token(theme, "Border", { 0.18f, 0.21f, 0.26f, 1.0f });
-        const glm::vec4 beatLine = Token(theme, "StudioRollBeat", { 0.20f, 0.23f, 0.29f, 1.0f });
-        const glm::vec4 barLine = Token(theme, "StudioRollBar", { 0.23f, 0.25f, 0.32f, 1.0f });
-        const glm::vec4 blackRow = Token(theme, "StudioRollBlackRow", { 0.0f, 0.0f, 0.0f, 0.13f });
-        const glm::vec4 whiteKey = Token(theme, "StudioKeyWhite", { 0.85f, 0.84f, 0.81f, 1.0f });
-        const glm::vec4 blackKey = Token(theme, "StudioKeyBlack", { 0.09f, 0.11f, 0.15f, 1.0f });
-        const glm::vec4 onKey = Token(theme, "OnAccent", { 0.12f, 0.14f, 0.19f, 1.0f });
+        const glm::vec4 barLine = HexColor(0x4A556B);
+        const glm::vec4 beatLine = HexColor(0x333B4B);
+        const glm::vec4 subBeatLine = HexColor(0x2A3140);
+        const glm::vec4 rowWhiteEven = HexColor(0x242934);
+        const glm::vec4 rowWhiteOdd = HexColor(0x1F242E);
+        const glm::vec4 blackRowShade = { 0.0f, 0.0f, 0.0f, 0.22f }; // produces #1C2029 (even) and #181C24 (odd)
+        const glm::vec4 octaveLine = HexColor(0x424C60);
+        const glm::vec4 efDividerLine = HexColor(0x313847);
+        const glm::vec4 rowDividerLine = { 0.0f, 0.0f, 0.0f, 0.20f };
+
+        const glm::vec4 whiteKey = HexColor(0xD8DEE9);
+        const glm::vec4 whiteKeySep = HexColor(0x9AA5B8);
+        const glm::vec4 blackKey = HexColor(0x1E232D);
+        const glm::vec4 keyLabelColor = HexColor(0x475266);
+        const glm::vec4 drumBlackLabel = HexColor(0xD8E0EC);
+        const glm::vec4 chromeBorder = HexColor(0x384050);
+
+        const glm::vec4 rulerBg = HexColor(0x232833);
+        const glm::vec4 rulerTextCol = HexColor(0xD8E0EC);
+        const glm::vec4 laneBg = HexColor(0x1B1F29);
+        const glm::vec4 badgeBg = HexColor(0x232833);
+        const glm::vec4 badgeText = HexColor(0xB4BFCE);
+        const glm::vec4 noteTextCol = HexColor(0x0E131A);
+
         const glm::vec4 text = Token(theme, "Text", { 1.0f, 0.98f, 0.93f, 1.0f });
-        const glm::vec4 muted = Token(theme, "TextMuted", { 0.44f, 0.48f, 0.55f, 1.0f });
-        const glm::vec4 ruler = Token(theme, "StudioRollRuler", { 0.09f, 0.11f, 0.15f, 1.0f });
-        const glm::vec4 lane = Token(theme, "StudioRollLane", { 0.14f, 0.16f, 0.21f, 1.0f });
-        const glm::vec4 pastEnd = Token(theme, "StudioRollPastEnd", { 0.0f, 0.0f, 0.0f, 0.2f });
+        const glm::vec4 muted = Token(theme, "TextMuted", { 0.54f, 0.59f, 0.68f, 1.0f });
+        const glm::vec4 pastEnd = Token(theme, "StudioRollPastEnd", { 0.0f, 0.0f, 0.0f, 0.22f });
         const glm::vec4 box = Token(theme, "StudioRollBox", { 1.0f, 0.98f, 0.93f, 0.12f });
-        const glm::vec4 selectedEdge = Token(theme, "StudioNoteSelected", text);
+        const glm::vec4 selectedEdge = Token(theme, "StudioNoteSelected", HexColor(0xF1F5F9));
         const glm::vec4 noteColor = Token(theme, "StudioTrack" + std::to_string(m_Track % 6), { 0.53f, 0.85f, 0.42f, 1.0f });
         const glm::vec4 playhead = Token(theme, "StudioPlayhead", text);
 
-        const double first = m_ScrollBeat, last = BeatAt(b.Max.x);
-        const double beatsPerBar = m_Session.Song().BeatsPerBar;
+        const double first = m_ScrollBeat;
+        const double last = BeatAt(b.Max.x);
+        const double beatsPerBar = std::max(1.0, m_Session.Song().BeatsPerBar);
+        const float pxPerBeat = m_BeatPx;
+        const float pxPerBar = static_cast<float>(beatsPerBar) * pxPerBeat;
         const float endX = XOf(m_Session.LoopBeats());
-        // A line every grid step (when they are 6 pixels apart or more), every beat, every bar.
-        auto gridLines = [&](const NoxUI::UIRect& area)
+
+        auto isMultipleOf = [](double value, double period) -> bool
         {
-            const double step = GridBeats > 0.0 && GridBeats < 1.0 && GridBeats * m_BeatPx >= 6.0 ? GridBeats : 1.0;
-            const bool beats = m_BeatPx >= 6.0f;
-            for (double beat = std::floor(first / step) * step; beat <= last; beat += step)
+            const double rem = std::fmod(std::fabs(value), period);
+            return rem < 1e-5 || (period - rem) < 1e-5;
+        };
+
+        // Adaptive grid: always bar lines; beat lines when pxPerBeat >= 14; sub-beat lines only when spacing >= 14px.
+        const bool drawBeats = pxPerBeat >= 14.0f;
+        double subStep = 0.0;
+        if (drawBeats && GridBeats > 0.0 && GridBeats < 1.0)
+        {
+            double candidate = GridBeats;
+            while (candidate < 0.999 && candidate * static_cast<double>(pxPerBeat) < 14.0)
+                candidate *= 2.0;
+            if (candidate < 0.999 && candidate * static_cast<double>(pxPerBeat) >= 14.0)
+                subStep = candidate;
+        }
+        const double drawStep = subStep > 0.0 ? subStep : (drawBeats ? 1.0 : beatsPerBar);
+
+        auto drawGridLines = [&](const NoxUI::UIRect& area)
+        {
+            const int64_t startIdx = std::max<int64_t>(0, static_cast<int64_t>(std::floor(first / drawStep)));
+            const int64_t endIdx = static_cast<int64_t>(std::ceil(last / drawStep));
+            for (int64_t idx = startIdx; idx <= endIdx; ++idx)
             {
-                const bool bar = std::fmod(beat, beatsPerBar) < 1e-6;
-                const bool whole = std::fmod(beat, 1.0) < 1e-6;
-                if (!bar && !beats)
-                    continue;
+                const double beat = static_cast<double>(idx) * drawStep;
                 const float x = std::round(XOf(beat));
-                if (x < area.Min.x)
+                if (x < area.Min.x - 1.0f || x > area.Max.x)
                     continue;
-                d.AddRoundedRect({ x, area.Min.y }, { x + 1.0f, area.Max.y }, bar ? barLine : whole ? beatLine : line, glm::vec4(0.0f));
+                if (isMultipleOf(beat, beatsPerBar))
+                    d.AddRoundedRect({ x, area.Min.y }, { x + 1.25f, area.Max.y }, barLine, glm::vec4(0.0f));
+                else if (drawBeats && isMultipleOf(beat, 1.0))
+                    d.AddRoundedRect({ x, area.Min.y }, { x + 1.0f, area.Max.y }, beatLine, glm::vec4(0.0f));
+                else if (subStep > 0.0)
+                    d.AddRoundedRect({ x, area.Min.y }, { x + 1.0f, area.Max.y }, subBeatLine, glm::vec4(0.0f));
             }
         };
 
-        // The roll: rows, grid, the song's end, the notes.
+        // The roll: alternating bar shading, row hierarchy, adaptive grid, song end, notes.
         d.PushClipRect(a.Roll.Min, a.Roll.Max);
+        d.AddRoundedRect(a.Roll.Min, a.Roll.Max, rowWhiteEven, glm::vec4(0.0f));
+
+        const int phraseBars = pxPerBar < 32.0f ? 4 : 1;
+        const double bandBeats = beatsPerBar * static_cast<double>(phraseBars);
+        const int64_t firstBand = std::max<int64_t>(0, static_cast<int64_t>(std::floor(first / bandBeats)));
+        const int64_t lastBand = static_cast<int64_t>(std::ceil(last / bandBeats));
+        for (int64_t band = firstBand; band <= lastBand; ++band)
+        {
+            if ((band & 1) == 0)
+                continue;
+            const float x0 = std::max(a.Roll.Min.x, std::round(XOf(static_cast<double>(band) * bandBeats)));
+            const float x1 = std::min(a.Roll.Max.x, std::round(XOf(static_cast<double>(band + 1) * bandBeats)));
+            if (x1 > x0)
+                d.AddRoundedRect({ x0, a.Roll.Min.y }, { x1, a.Roll.Max.y }, rowWhiteOdd, glm::vec4(0.0f));
+        }
+
         for (int key = KeyAt(a.Roll.Max.y - 1.0f); key <= m_TopKey; ++key)
         {
-            const float y0 = RowTop(key), y1 = y0 + rowH;
+            const float y0 = std::round(RowTop(key));
+            const float y1 = std::round(RowTop(key) + rowH);
             if (IsBlackKey(key))
-                d.AddRoundedRect({ a.Roll.Min.x, y0 }, { a.Roll.Max.x, y1 }, blackRow, glm::vec4(0.0f));
-            d.AddRoundedRect({ a.Roll.Min.x, y1 - 1.0f }, { a.Roll.Max.x, y1 }, key % 12 == 0 ? barLine : line, glm::vec4(0.0f));
+                d.AddRoundedRect({ a.Roll.Min.x, y0 }, { a.Roll.Max.x, y1 }, blackRowShade, glm::vec4(0.0f));
+            const int pitchClass = ((key % 12) + 12) % 12;
+            const glm::vec4 divColor = pitchClass == 0 ? octaveLine : (pitchClass == 5 ? efDividerLine : rowDividerLine);
+            d.AddRoundedRect({ a.Roll.Min.x, y1 - 1.0f }, { a.Roll.Max.x, y1 }, divColor, glm::vec4(0.0f));
         }
-        gridLines(a.Roll);
+
+        drawGridLines(a.Roll);
         if (endX < a.Roll.Max.x)
             d.AddRoundedRect({ std::max(endX, a.Roll.Min.x), a.Roll.Min.y }, a.Roll.Max, pastEnd, glm::vec4(0.0f));
-        const float inset = std::min(2.0f, rowH * 0.12f);
+
         for (size_t i = 0; i < m_Notes.size(); ++i)
         {
             const NoxAudio::MusicNote& n = m_Notes[i];
-            const float x0 = XOf(n.Start) + 1.0f;
-            const float x1 = std::max(x0 + 3.0f, XOf(n.Start + n.Length) - 1.0f);
+            const float x0 = std::round(XOf(n.Start)) + 0.5f;
+            const float x1 = std::max(x0 + 3.0f, std::round(XOf(n.Start + n.Length)) - 0.5f);
             if (x1 < a.Roll.Min.x || x0 > a.Roll.Max.x || n.Key > m_TopKey + 1 || RowTop(n.Key) > a.Roll.Max.y)
                 continue;
-            const float y0 = RowTop(n.Key) + inset, y1 = RowTop(n.Key) + rowH - inset - 1.0f;
+            const float y0 = std::round(RowTop(n.Key)) + 1.0f;
+            const float y1 = std::max(y0 + 3.0f, std::round(RowTop(n.Key) + rowH) - 1.0f);
+            const float noteW = x1 - x0;
+            const float noteH = y1 - y0;
             const bool selected = i < m_Selected.size() && m_Selected[i];
-            glm::vec4 c = noteColor;
-            c.a *= 0.55f + 0.45f * std::clamp(n.Velocity, 0.0f, 1.0f); // (louder notes brighter)
-            const float radius = std::min(3.0f, (y1 - y0) * 0.5f);
-            d.AddRoundedRect({ x0, y0 }, { x1, y1 }, c, glm::vec4(radius), selected ? 1.5f : 0.0f, { selectedEdge.r, selectedEdge.g, selectedEdge.b, selectedEdge.a });
+
+            const float velScale = 0.72f + 0.28f * std::clamp(n.Velocity, 0.0f, 1.0f);
+            const glm::vec4 fill{
+                std::min(1.0f, noteColor.r * velScale),
+                std::min(1.0f, noteColor.g * velScale),
+                std::min(1.0f, noteColor.b * velScale),
+                1.0f
+            };
+            const glm::vec4 noteBorder = selected
+                ? selectedEdge
+                : glm::vec4{ fill.r * 0.42f, fill.g * 0.42f, fill.b * 0.42f, 1.0f };
+            const float radius = std::min(2.0f, noteH * 0.5f);
+            d.AddRoundedRect({ x0, y0 }, { x1, y1 }, fill, glm::vec4(radius), selected ? 1.5f : 1.0f,
+                             { noteBorder.r, noteBorder.g, noteBorder.b, noteBorder.a });
+
             const std::string name = drums ? DrumName(n.Key) : KeyName(n.Key);
-            const float labelSize = std::min(fontSize, (y1 - y0) * 0.9f);
-            if (!name.empty() && labelSize >= 8.0f)
+            if (!name.empty() && noteH >= 11.0f)
             {
-                const float nameW = NoxUI::UILabel::MeasureText(name, font, labelSize).x;
-                if (x1 - x0 > nameW + 8.0f)
-                    d.AddText(name, font, { x0 + 4.0f, y0 + (y1 - y0 - labelSize) * 0.5f - 1.0f }, labelSize, onKey);
+                const float labelFontSize = std::min(fontSize, std::max(8.5f, noteH - 3.0f));
+                const UIVec2 textSize = NoxUI::UILabel::MeasureText(name, font, labelFontSize);
+                if (noteW >= textSize.x + 8.0f)
+                {
+                    const float textX = noteW < textSize.x + 14.0f
+                        ? x0 + (noteW - textSize.x) * 0.5f
+                        : x0 + 5.0f;
+                    const float textY = std::clamp(y0 + (noteH - textSize.y) * 0.5f, y0, std::max(y0, y1 - textSize.y));
+                    d.AddText(name, font, { textX, textY }, labelFontSize, noteTextCol);
+                }
             }
         }
         if (m_Drag == Drag::Box)
@@ -802,79 +891,124 @@ namespace NoxStudio
         }
         d.PopClipRect();
 
-        // The keys: white under the whole column, black keys shorter on top; a drum track names its drums instead.
+        // The keys: flat white keys with subtle separators, crisp black keys with 2px right corners, centered C octave labels.
         d.PushClipRect(a.Keys.Min, a.Keys.Max);
         const float keysRight = a.Keys.Max.x - 1.0f;
-        const float blackRight = a.Keys.Min.x + std::round(a.Keys.Width() * 0.6f);
+        const float blackRight = a.Keys.Min.x + std::round(a.Keys.Width() * 0.58f);
         d.AddRoundedRect(a.Keys.Min, { keysRight, a.Keys.Max.y }, whiteKey, glm::vec4(0.0f));
-        const float keyText = std::min(fontSize * 0.85f, rowH * 0.85f);
+        d.AddRoundedRect({ keysRight, a.Keys.Min.y }, a.Keys.Max, chromeBorder, glm::vec4(0.0f));
+        const float keyFontSize = std::min(fontSize * 0.9f, std::max(8.0f, rowH - 4.0f));
         for (int key = KeyAt(a.Keys.Max.y - 1.0f); key <= m_TopKey; ++key)
         {
-            const float y0 = RowTop(key), y1 = y0 + rowH;
+            const float y0 = std::round(RowTop(key));
+            const float y1 = std::round(RowTop(key) + rowH);
+            const float keyH = y1 - y0;
             const bool black = IsBlackKey(key);
             if (black)
             {
-                const float mid = std::round(y0 + rowH * 0.5f);
-                d.AddRoundedRect({ blackRight, mid }, { keysRight, mid + 1.0f }, line, glm::vec4(0.0f));
+                const float mid = std::round(y0 + keyH * 0.5f);
+                d.AddRoundedRect({ blackRight, mid }, { keysRight, mid + 1.0f }, whiteKeySep, glm::vec4(0.0f));
                 d.AddRoundedRect({ a.Keys.Min.x, y0 }, { blackRight, y1 }, blackKey, glm::vec4(0.0f, 2.0f, 2.0f, 0.0f));
             }
             else if (!IsBlackKey(key - 1))
-                d.AddRoundedRect({ a.Keys.Min.x, y1 - 1.0f }, { keysRight, y1 }, line, glm::vec4(0.0f));
-            if (keyText < 7.0f)
+                d.AddRoundedRect({ a.Keys.Min.x, y1 - 1.0f }, { keysRight, y1 }, whiteKeySep, glm::vec4(0.0f));
+
+            if (keyH < 9.0f)
                 continue;
-            const float ty = y0 + (rowH - keyText) * 0.5f - 1.0f;
             if (drums)
             {
                 const std::string drum = DrumName(key);
                 if (!drum.empty())
-                    d.AddText(drum, font, { a.Keys.Min.x + 4.0f, ty }, keyText, black ? text : onKey);
+                {
+                    const UIVec2 labelSize = NoxUI::UILabel::MeasureText(drum, font, keyFontSize);
+                    const float ty = y0 + (keyH - labelSize.y) * 0.5f;
+                    d.AddText(drum, font, { a.Keys.Min.x + 5.0f, ty }, keyFontSize, black ? drumBlackLabel : keyLabelColor);
+                }
             }
-            else if (key % 12 == 0)
-                d.AddText(KeyName(key), font, { blackRight + 4.0f, ty }, keyText, onKey);
+            else if (((key % 12) + 12) % 12 == 0)
+            {
+                const std::string label = KeyName(key);
+                const UIVec2 labelSize = NoxUI::UILabel::MeasureText(label, font, keyFontSize);
+                const float tx = std::max(blackRight + 3.0f, keysRight - labelSize.x - 4.0f);
+                const float ty = y0 + (keyH - labelSize.y) * 0.5f - 1.0f;
+                d.AddText(label, font, { tx, ty }, keyFontSize, keyLabelColor);
+            }
         }
         d.PopClipRect();
 
-        // The ruler: bar numbers (every bar, or every 2nd / 4th ... when they would crowd), the song's end.
-        d.AddRoundedRect({ b.Min.x, b.Min.y }, { b.Max.x, a.Ruler.Max.y }, ruler, glm::vec4(0.0f));
+        // The ruler: 24px flat header with 1px bottom border, centered bar numbers, and subtle 4px beat ticks.
+        d.AddRoundedRect({ b.Min.x, b.Min.y }, { b.Max.x, a.Ruler.Max.y }, rulerBg, glm::vec4(0.0f));
+        d.AddRoundedRect({ b.Min.x, a.Ruler.Max.y - 1.0f }, { b.Max.x, a.Ruler.Max.y }, chromeBorder, glm::vec4(0.0f));
+        d.AddRoundedRect({ a.Ruler.Min.x - 1.0f, b.Min.y }, { a.Ruler.Min.x, a.Ruler.Max.y }, chromeBorder, glm::vec4(0.0f));
         d.PushClipRect(a.Ruler.Min, a.Ruler.Max);
-        const float barPx = 4.0f * m_BeatPx;
-        int every = 1;
-        while (barPx * static_cast<float>(every) < fontSize * 3.0f)
-            every *= 2;
-        const float rulerText = fontSize * 0.85f;
-        for (int bar = std::max(0, static_cast<int>(first / beatsPerBar)); bar * beatsPerBar <= last; ++bar)
+        const float rulerFontSize = std::max(10.0f, fontSize);
+        int barLabelStep = 1;
+        while (pxPerBar * static_cast<float>(barLabelStep) < std::max(24.0f, rulerFontSize * 2.5f))
+            barLabelStep *= 2;
+        const int firstBar = std::max(0, static_cast<int>(std::floor(first / beatsPerBar)));
+        const int lastBar = static_cast<int>(std::ceil(last / beatsPerBar));
+        const float rulerInnerH = a.Ruler.Height() - 1.0f;
+        for (int bar = firstBar; bar <= lastBar; ++bar)
         {
-            const float x = std::round(XOf(bar * beatsPerBar));
-            d.AddRoundedRect({ x, a.Ruler.Max.y - 6.0f }, { x + 1.0f, a.Ruler.Max.y }, barLine, glm::vec4(0.0f));
-            if (bar % every == 0)
-                d.AddText(std::to_string(bar + 1), font, { x + 4.0f, a.Ruler.Min.y + (a.Ruler.Height() - rulerText) * 0.5f - 1.0f }, rulerText,
-                          muted);
+            const double barBeat = static_cast<double>(bar) * beatsPerBar;
+            const float x = std::round(XOf(barBeat));
+            if (x >= a.Ruler.Min.x - 1.0f && x <= a.Ruler.Max.x)
+                d.AddRoundedRect({ x, a.Ruler.Max.y - 8.0f }, { x + 1.0f, a.Ruler.Max.y - 1.0f }, barLine, glm::vec4(0.0f));
+            if (bar % barLabelStep == 0)
+            {
+                const std::string barNum = std::to_string(bar + 1);
+                const UIVec2 numSize = NoxUI::UILabel::MeasureText(barNum, font, rulerFontSize);
+                const float ty = a.Ruler.Min.y + (rulerInnerH - numSize.y) * 0.5f;
+                d.AddText(barNum, font, { x + 5.0f, ty }, rulerFontSize, rulerTextCol);
+            }
+            if (drawBeats)
+            {
+                const int wholeBeats = static_cast<int>(std::round(beatsPerBar));
+                for (int bIdx = 1; bIdx < wholeBeats; ++bIdx)
+                {
+                    const float bx = std::round(XOf(barBeat + static_cast<double>(bIdx)));
+                    if (bx >= a.Ruler.Min.x && bx <= a.Ruler.Max.x)
+                        d.AddRoundedRect({ bx, a.Ruler.Max.y - 5.0f }, { bx + 1.0f, a.Ruler.Max.y - 1.0f }, chromeBorder, glm::vec4(0.0f));
+                }
+            }
         }
         if (endX >= a.Ruler.Min.x && endX <= a.Ruler.Max.x)
-            d.AddRoundedRect({ endX - 1.0f, a.Ruler.Min.y }, { endX + 1.0f, a.Ruler.Max.y }, muted, glm::vec4(0.0f));
+            d.AddRoundedRect({ endX - 1.0f, a.Ruler.Min.y }, { endX + 1.0f, a.Ruler.Max.y - 1.0f }, muted, glm::vec4(0.0f));
         d.PopClipRect();
 
-        // The velocity lane: a bar per note, as tall as the note is loud.
-        d.AddRoundedRect({ b.Min.x, a.Lane.Min.y }, b.Max, lane, glm::vec4(0.0f));
-        d.AddRoundedRect({ b.Min.x, a.Lane.Min.y - 1.0f }, { b.Max.x, a.Lane.Min.y }, line, glm::vec4(0.0f));
-        if (a.Keys.Width() > fontSize * 3.0f)
-            d.AddText("Velocity", font, { b.Min.x + 6.0f, a.Lane.Min.y + 6.0f }, fontSize * 0.8f, muted);
+        // The velocity lane: clean divider, readable Velocity badge, adaptive grid, 3px flat bars with 5x5 square caps.
+        d.AddRoundedRect({ b.Min.x, a.Lane.Min.y }, b.Max, laneBg, glm::vec4(0.0f));
+        d.AddRoundedRect({ b.Min.x, a.Lane.Min.y - 1.0f }, { b.Max.x, a.Lane.Min.y }, chromeBorder, glm::vec4(0.0f));
+        d.AddRoundedRect({ a.Lane.Min.x - 1.0f, a.Lane.Min.y }, { a.Lane.Min.x, a.Lane.Max.y }, chromeBorder, glm::vec4(0.0f));
+        if (a.Keys.Width() >= 48.0f && a.Lane.Height() >= 20.0f)
+        {
+            const float badgeFontSize = std::max(9.0f, fontSize * 0.85f);
+            const UIVec2 vSize = NoxUI::UILabel::MeasureText("Velocity", font, badgeFontSize);
+            const float padX = 6.0f;
+            const float badgeW = std::min(a.Keys.Width() - 8.0f, vSize.x + padX * 2.0f);
+            const float badgeH = std::min(a.Lane.Height() - 8.0f, vSize.y + 6.0f);
+            const float bx0 = b.Min.x + (a.Keys.Width() - 1.0f - badgeW) * 0.5f;
+            const float by0 = a.Lane.Min.y + (a.Lane.Height() - badgeH) * 0.5f;
+            d.AddRoundedRect({ bx0, by0 }, { bx0 + badgeW, by0 + badgeH }, badgeBg, glm::vec4(2.0f), 1.0f,
+                             { chromeBorder.r, chromeBorder.g, chromeBorder.b, chromeBorder.a });
+            d.AddText("Velocity", font, { bx0 + (badgeW - vSize.x) * 0.5f, by0 + (badgeH - vSize.y) * 0.5f }, badgeFontSize, badgeText);
+        }
         d.PushClipRect(a.Lane.Min, a.Lane.Max);
-        gridLines(a.Lane);
+        drawGridLines(a.Lane);
         if (endX < a.Lane.Max.x)
             d.AddRoundedRect({ std::max(endX, a.Lane.Min.x), a.Lane.Min.y }, a.Lane.Max, pastEnd, glm::vec4(0.0f));
-        const float usable = std::max(1.0f, a.Lane.Height() - 6.0f);
+        const float usable = std::max(1.0f, a.Lane.Height() - 8.0f);
         for (size_t i = 0; i < m_Notes.size(); ++i)
         {
             const NoxAudio::MusicNote& n = m_Notes[i];
-            const float x = std::round(XOf(n.Start)) + 1.0f;
+            const float x = std::round(XOf(n.Start));
             if (x < a.Lane.Min.x - 4.0f || x > a.Lane.Max.x + 4.0f)
                 continue;
             const bool selected = i < m_Selected.size() && m_Selected[i];
             const glm::vec4 c = selected ? selectedEdge : noteColor;
-            const float top = a.Lane.Max.y - usable * std::clamp(n.Velocity, 0.0f, 1.0f);
-            d.AddRoundedRect({ x, top }, { x + 2.0f, a.Lane.Max.y }, c, glm::vec4(0.0f));
-            d.AddRoundedRect({ x - 2.0f, top - 1.0f }, { x + 4.0f, top + 3.0f }, c, glm::vec4(1.5f));
+            const float top = std::round(a.Lane.Max.y - usable * std::clamp(n.Velocity, 0.0f, 1.0f));
+            d.AddRoundedRect({ x, top }, { x + 3.0f, a.Lane.Max.y }, c, glm::vec4(0.0f));
+            d.AddRoundedRect({ x - 1.0f, top - 2.0f }, { x + 4.0f, top + 3.0f }, c, glm::vec4(0.0f));
         }
         d.PopClipRect();
 

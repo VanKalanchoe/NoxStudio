@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "StudioCards.h"
+#include "StudioDrivers.h"
 #include "StudioInstruments.h"
 #include "StudioPlayer.h"
 
@@ -86,6 +88,14 @@ namespace NoxStudio
         void RemoveEffect(size_t track, size_t effectIndex);
         void SetEffectDial(size_t track, size_t effectIndex, size_t dial, float value);
         void SetEffectBypass(size_t track, size_t effectIndex, bool bypass);
+
+        // Per-track Modulators (LFO, Heart/Sidechain, Envelope, Random) and Pitch Slide (Glide).
+        const std::vector<NoxAudio::MusicModulator>& Modulators(size_t track) const;
+        int AddModulator(size_t track, const NoxAudio::MusicModulator& mod);
+        void RemoveModulator(size_t track, size_t modIndex);
+        void SetModulator(size_t track, size_t modIndex, const NoxAudio::MusicModulator& mod);
+        float TrackGlide(size_t track) const;
+        void SetTrackGlide(size_t track, float seconds);
 
         // The lines of the song's graph. A deleted one is kept in the song: its track (or that side of the output) is silent until the
         // line is connected again.
@@ -184,6 +194,29 @@ namespace NoxStudio
         int AddTrack(const std::string& instrument);
         void DeleteTrack(size_t track);
 
+        // ---- Note Drivers, Song Parts, Memory Cards & Live Note State ----
+        const TrackDrivers& Drivers(size_t track) const;
+        void SetDrivers(size_t track, const TrackDrivers& drivers);
+
+        const std::vector<SongPart>& Parts() const { return m_Parts; }
+        int ActivePart() const { return m_ActivePart; }
+        void SetActivePart(int partIndex);
+        void TogglePartTrackMute(int partIndex, size_t track);
+
+        const MemoryCardBank& Cards() const { return m_Cards; }
+        MemoryCardBank& Cards() { return m_Cards; }
+        bool SaveTrackToCard(size_t track, const std::string& name, const std::string& category = "Custom");
+        int AddTrackFromCard(size_t cardIndex);
+        bool ApplyCardToTrack(size_t cardIndex, size_t track);
+
+        struct ActiveNoteInfo
+        {
+            int32_t Key = 0;
+            float Velocity = 0.0f;
+            float Age01 = 0.0f; // 0.0 at note start .. 1.0 at note end
+        };
+        void ActiveNotesAtBeat(size_t track, double beat, std::vector<ActiveNoteInfo>& out) const;
+
         // Undo / Redo, as Unreal's transactions: Commit(what) after each finished change (a drag let go, a click, a typed value)
         // makes it one step; the steps keep the whole song (notes, instruments, dials, tempo, gain, pan, mute, the master, the
         // tracks). Solo is how you listen, not part of the song, and is not undone. A new or opened song clears the history.
@@ -212,8 +245,9 @@ namespace NoxStudio
         {
             std::string What;
             NoxAudio::MusicSong State; // (undo: the song before the step; redo: after it)
+            std::vector<TrackDrivers> Drivers;
         };
-        void Restore(const NoxAudio::MusicSong& state);
+        void Restore(const NoxAudio::MusicSong& state, const std::vector<TrackDrivers>& drivers);
         double PlayTempo() const { return m_StemTempo > 0.0 ? m_StemTempo : m_Song.Tempo; } // (of what is heard now)
         void Touch() { ++m_ContentRevision; }
         bool HasUncommittedChange() const;
@@ -237,6 +271,11 @@ namespace NoxStudio
         float m_SongGainDb = 0.0f;
         double m_StemTempo = 0.0;
         NoxAudio::MusicSong m_Committed; // (the song at the last Commit)
+        std::vector<TrackDrivers> m_TrackDrivers;
+        std::vector<TrackDrivers> m_CommittedDrivers;
+        std::vector<SongPart> m_Parts;
+        int m_ActivePart = -1; // -1 = full song, >= 0 = focus/loop that part
+        MemoryCardBank m_Cards;
         uint64_t m_ContentRevision = 1;
         mutable uint64_t m_KeysRevision = 0;
         mutable std::vector<std::string> m_Keys;

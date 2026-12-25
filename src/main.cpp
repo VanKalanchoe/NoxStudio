@@ -311,6 +311,7 @@ namespace
             quit.type = SDL_EVENT_QUIT;
             SDL_PushEvent(&quit);
         };
+        host.DataFolder = data;
         app.studio = std::make_unique<NoxStudio::StudioWindow>(app.uiContext, *app.session, app.player, *app.document, std::move(host));
         app.uiContext.SetRoot(app.studio->Root());
         stamp("StudioWindow build", t);
@@ -322,7 +323,7 @@ namespace
         if (!app.startFile.empty())
             app.studio->OpenFile(Utf8Path(app.startFile.c_str()));
         else
-            app.studio->OpenDemo("PS1 Boot");
+            app.studio->OpenDemo("Hearth & Quests (Grand Waltz)");
         app.studio->OfferRecovery();
         app.uiInitialized = true;
     }
@@ -557,14 +558,18 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         }
 
         // The UI first: an idle frame (nothing changed, the draw list as it was) needs no GPU work at all -- the window keeps showing
-        // the last picture. Playing, the playhead and meters change every frame.
+        // the last picture. Playing or rendering, keep 60 FPS smooth animations and live meters flowing without throttling.
         NoxUI_ImplSDL3_NewFrame(app.uiContext, nullptr);
-        if (app.studio && (app.studio->IsRendering() || app.studio->IsExporting()))
-            app.uiContext.RequestRedraw();
-        app.uiContext.UpdateAndRender(app.drawList, { static_cast<float>(extent.width), static_cast<float>(extent.height) }, dt);
-        if (app.uiContext.WasLastFrameSkipped() && !app.drawNext)
+        const bool activeMotion = app.player.IsPlaying() || (app.studio && (app.studio->IsRendering() || app.studio->IsExporting()));
+        if (activeMotion)
         {
-            SDL_Delay(app.player.IsPlaying() ? 1 : 8);
+            app.uiContext.RequestRedraw();
+            app.drawNext = true;
+        }
+        app.uiContext.UpdateAndRender(app.drawList, { static_cast<float>(extent.width), static_cast<float>(extent.height) }, dt);
+        if (app.uiContext.WasLastFrameSkipped() && !app.drawNext && !activeMotion)
+        {
+            SDL_Delay(8);
             return SDL_APP_CONTINUE;
         }
 

@@ -5,131 +5,92 @@
 # Accent marks what is on or selected, with dark marks on it (OnAccent); no coloured buttons. Red (Danger) only on the confirm
 # button of an "Are you sure?" question.
 tokens:
-  # Ayu Mirage, flat (sheet docs/ui-concepts/u10-4-ayu-mirage.png, picked by the user, 2026-12-17). Every colour is a key of Ayu
-  # Mirage's VS Code theme (github.com/ayu-theme/vscode-ayu, ayu-mirage.json); its see-through ones are written as the solid colour
-  # they give on the panel (#1F2430, sideBar.background) or the work area (#242936, editor.background), so the window shows exactly
-  # these values: lines d3e3fc17 -> #2F3542, selected 63759926 -> #2F3542 (button.secondaryBackground; Ayu's list selection is
-  # nearly the hover colour), hover 69758c1f -> #282E3B, labels fefaecc4 -> #CAC8C1, muted d3e3fc73 -> #707A8C.
-  # Tab rows #181C26 (titleBar.activeBackground): darker; the open tab is a full-height cell in the colour of what is under it.
-  TabRow: "#181C26"
-  WorkArea: "#242936"
-  TabUnderline: "#CAC8C1"
-  Background: "#1F2430"
-  Surface0: "#1F2430"
-  Surface1: "#282E3B"
-  Surface2: "#2C3240"
-  Surface3: "#343A48"
-  SurfaceOn: "#3F4655"
-  Field: "#242936"
-  Border: "#2F3542"
-  TreeGuide: "#2F3542"     # the Scene Hierarchy's and folder trees' indent guides (the lines' colour)
-  BorderHover: "#3F4655"
-  FocusEdge: "#707A8C"
-  Accent: "#FEFAEC"
-  AccentHover: "#FFFFFF"
-  OnAccent: "#1F2430"
-  Success: "#87D96C"
-  Warning: "#FFCC66"
-  Danger: "#FF6666"
-  Text: "#FEFAEC"
-  TextMuted: "#707A8C"
-  TextFaint: "#484F5E"
-  ProjectInitial: "#707A8C"
-  # Editor panels' own marks for selection, hover and status (no blue, plan step U6). Colours that say what something is (gizmo
-  # axes, pin types, asset and entity kinds) keep their colours.
-  StatusInfo: "#CAC8C1"
-  InspectorSelectionBadge: "#FEFAEC"
-  TableRowSelected: "#2F3542"
-  TransitionHovered: "#FFFFFF"
-  ClipRange: "#FEFAEC33"
-  ClipRangeEdge: "#FEFAEC"
-  TimelineMuteBox: "#707A8C"
-  # Every colour below is solid. The editor draws into an sRGB swapchain and the GPU blends see-through colours in linear light, so a
-  # see-through grey comes out much lighter than in a concept picture: the theme uses no see-through fills (plan step U8).
-  # Flat controls (style guide section 1, sheet docs/ui-concepts/u9c-1-controls.png, decided by the user): no edges at rest, one
-  # tone step for hover and one for pressed; only the field being typed in shows an edge.
-  # Where each one goes: menu row, panels and status bar #1F2430 (Background = Surface0: one colour, 1 px lines between panels),
-  # tab rows #181C26 (TabRow), the viewports' tab and tool strip #242936 (WorkArea), viewport bars / popups #282E3B (Surface1),
-  # fields and buttons on a panel #242936 (FieldFill = Control), cards #242936 (CardFill) with their fields and buttons #1F2430 (FieldInset),
-  # selected rows #2F3542, hover #282E3B.
-  # Buttons, drop-downs, key chips.
-  Control: "#242936"
-  ControlHover: "#2C323F"
-  ControlPressed: "#2F3542"
-  ControlDisabled: "#212632"
-  # A button that is on: a picked segment, Mute while muting (the pressed tone; under the mouse one step more).
-  ControlOn: "#343A48"
-  ControlOnHover: "#3F4655"
-  # Fields and a segmented control's well; the field being typed in keeps its fill and shows FocusEdge.
-  FieldFill: "#242936"
-  FieldHover: "#2C323F"
-  FieldEdge: "#242936"
-  FieldEdgeHover: "#2C323F"
-  # A field, well or drop-down inside a card: the page colour, darker than the card.
-  FieldInset: "#1F2430"
-  FieldInsetHover: "#232835"
-  # A row under the mouse and a picked sidebar item.
-  RowHover: "#282E3B"
-  SidebarSelected: "#2F3542"
-  # A card (a settings group, an Inspector component, a project) and its rows' dividers; a card under the mouse.
-  CardFill: "#242936"
-  CardHover: "#282E3B"
-  RowDivider: "#343A48"
-  # A label on a card (the Project Manager's "Sample").
-  CardPill: "#343A48"
-  # A picked picture card (Packaged Game > Window Mode).
-  CardSelectedEdge: "#707A8C"
-  # The X / Y / Z letter of a vector field: a small square in the field (sheet u9c-2-inspector.png), under the mouse (click: reset).
-  AxisBadge: "#2F3542"
-  AxisBadgeHover: "#3F4655"
-  AxisBadgeText: "#707A8C"
-  # The axis colours: the viewport gizmo's arrows (GizmoAxis*) and the X / Y / Z / W badges of vector fields (Axis*, mixed
-  # prefix_badge_tint over AxisBadge, the letter in AxisBadgeTextOn), so a field and the gizmo arrow it moves share a colour.
-  AxisX: "#F28273"
-  AxisY: "#87D96C"
-  AxisZ: "#6ACDFF"
-  AxisW: "#D4BFFF"
-  AxisBadgeTextOn: "#1F2430"
-  GizmoAxisX: "#F28273"
-  GizmoAxisY: "#87D96C"
-  GizmoAxisZ: "#6ACDFF"
-  # Selected text while typing in a field (Dear ImGui's and the code editors' blue, solid: a see-through white came out as a
-  # bright grey slab on the sRGB window).
-  TextSelection: "#2B4768"
-  # The status bar's tabs (Content Drawer, Output Log) under the mouse; the open one has the Accent underline and no fill.
-  StatusTabHover: "#282E3B"
-  # The Output Log's rows under the mouse and selected.
-  LogRowHover: "#282E3B"
-  LogRowSelected: "#2F3542"
-  # The tile at the left of a picker field (an asset slot) under the asset type's icon, and when nothing is picked.
-  PickerTile: "#242936"
-  # A selected row in a tree or list (Scene Hierarchy, Content Drawer, folder tree) and a selected tile's edge.
-  RowSelected: "#2F3542"
+  # NoxStudio Modern Flat Slate Palette (Ableton Live 12 / Bitwig / Linear inspired)
+  TabRow: "#181C24"
+  WorkArea: "#1E222B"
+  TabUnderline: "#2DD4BF"
+  Background: "#1C2028"
+  Surface0: "#232833"
+  Surface1: "#2B313E"
+  Surface2: "#343B4B"
+  Surface3: "#3E4759"
+  SurfaceOn: "#465066"
+  Field: "#1B1F27"
+  Border: "#384050"
+  TreeGuide: "#384050"
+  BorderHover: "#4A5468"
+  FocusEdge: "#2DD4BF"
+  Accent: "#2DD4BF"
+  AccentHover: "#5EEAD4"
+  OnAccent: "#141820"
+  Success: "#34D399"
+  Warning: "#F59E0B"
+  Danger: "#FF5757"
+  Text: "#EDF2F7"
+  TextSecondary: "#B0BAC9"
+  TextMuted: "#9AA6B8"
+  TextFaint: "#7E8A9E"
+  ProjectInitial: "#7E8A9E"
+  StatusInfo: "#B0BAC9"
+  InspectorSelectionBadge: "#2DD4BF"
+  TableRowSelected: "#343B4B"
+  TransitionHovered: "#EDF2F7"
+  ClipRange: "#2DD4BF33"
+  ClipRangeEdge: "#2DD4BF"
+  TimelineMuteBox: "#7E8A9E"
+  # Crisp flat controls: lifted slate surfaces with subtle 1px hairlines, zero drop shadows.
+  Control: "#2B313E"
+  ControlHover: "#343B4B"
+  ControlPressed: "#3E4759"
+  ControlDisabled: "#232833"
+  ControlOn: "#384152"
+  ControlOnHover: "#424C60"
+  FieldFill: "#1B1F27"
+  FieldHover: "#232833"
+  FieldEdge: "#384050"
+  FieldEdgeHover: "#4A5468"
+  FieldInset: "#1B1F27"
+  FieldInsetHover: "#232833"
+  RowHover: "#2E3543"
+  SidebarSelected: "#353D4E"
+  CardFill: "#232833"
+  CardHover: "#2B313E"
+  RowDivider: "#384050"
+  CardPill: "#343B4B"
+  CardSelectedEdge: "#2DD4BF"
+  AxisBadge: "#343B4B"
+  AxisBadgeHover: "#3E4759"
+  AxisBadgeText: "#B0BAC9"
+  AxisX: "#FB7185"
+  AxisY: "#34D399"
+  AxisZ: "#38BDF8"
+  AxisW: "#A78BFA"
+  AxisBadgeTextOn: "#141820"
+  GizmoAxisX: "#FB7185"
+  GizmoAxisY: "#34D399"
+  GizmoAxisZ: "#38BDF8"
+  TextSelection: "#284B7A"
+  StatusTabHover: "#2B313E"
+  LogRowHover: "#2B313E"
+  LogRowSelected: "#343B4B"
+  PickerTile: "#232833"
+  RowSelected: "#343B4B"
   RowSelectedEdge: "#00000000"
-  TileSelectedEdge: "#707A8C"
-  # Slider fields (one field the value fills, drag to change, click to type): the filled part, and under the mouse.
-  SliderFill: "#343A48"
-  SliderFillHover: "#3F4655"
-  # No mark at the fill's end (see-through: none drawn).
+  TileSelectedEdge: "#2DD4BF"
+  SliderFill: "#3E4759"
+  SliderFillHover: "#4A5468"
   SliderEdge: "#00000000"
-  # A switch's off track.
-  Track: "#2F3542"
-  # A check box (fill and edge).
-  CheckBox: "#2F3542"
-  CheckBoxHover: "#3F4655"
-  # An open row on Project Settings > Input.
-  RowOpen: "#242936"
-  # Key chips; under the mouse; the chip listening for a key (FocusEdge around it).
-  KeyChip: "#2F3542"
-  KeyChipOpen: "#3F4655"
-  KeyListen: "#484F5E"
-  # Settings rows' labels (the value is what stands out), and a field's boxed note at its right (Version: "Windows 1.0.0.0").
-  PropertyLabel: "#CAC8C1"
-  SuffixEdge: "#2F3542"
-  # A radio's ring when not picked (the picked one is Accent).
-  Radio: "#484F5E"
-  # A picture of a screen (Packaged Game > Window Mode, the taskbar under Description > Icon): darker than the page.
-  Screen: "#181C26"
+  Track: "#343B4B"
+  CheckBox: "#343B4B"
+  CheckBoxHover: "#3E4759"
+  RowOpen: "#232833"
+  KeyChip: "#2B313E"
+  KeyChipOpen: "#343B4B"
+  KeyListen: "#3E4759"
+  PropertyLabel: "#B0BAC9"
+  SuffixEdge: "#384050"
+  Radio: "#7E8A9E"
+  Screen: "#181C24"
   # The Mesh window's preview: the skeleton's bones, the picked bone or socket, and sockets.
   PreviewBone: "#CAC8C1"
   PreviewBoneSelected: "#FFCC66"
@@ -236,13 +197,13 @@ tokens:
   NodeCategoryOther: "#4E5566"
   NodeHeaderOutput: "#3F8A5C"
   NodeHeaderError: "#9A3A3A"
-  NodeTitle: "#FEFAEC"
-  NodeBody: "#242936"
-  NodeBorder: "#2F3542"
-  NodeBorderHovered: "#3F4655"
-  NodeSelected: "#FEFAEC"
-  NodeShadow: "#00000073"
-  NodeOutputTag: "#87D96C"
+  NodeTitle: "#EDF2F7"
+  NodeBody: "#232833"
+  NodeBorder: "#384050"
+  NodeBorderHovered: "#4A5468"
+  NodeSelected: "#EDF2F7"
+  NodeShadow: "#00000000"
+  NodeOutputTag: "#34D399"
   PinLabel: "#CAC8C1"
   PinValueHovered: "#FEFAEC"
   PinUnconnected: "#1F2430"
@@ -269,45 +230,59 @@ tokens:
   GraphBoxBorder: "#FEFAEC"
   GraphMinimap: "#181C26E6"
 
-  # ---- NoxStudio ----
-  # Track colours, in turn (the theme's own Ayu Mirage accents: AxisZ, Success, Warning, AxisX, AxisW, and Ayu's #95E6CB).
-  StudioTrack0: "#6ACDFF"
-  StudioTrack1: "#87D96C"
-  StudioTrack2: "#FFCC66"
-  StudioTrack3: "#F28273"
-  StudioTrack4: "#D4BFFF"
-  StudioTrack5: "#95E6CB"
-  StudioPlayhead: "#FEFAEC"
-  # The song's graph (src/App/StudioGraph.cpp; concept D, docs/ui-concepts studio-d): node headers by kind (the graph windows'
-  # NodeCategory* colours: Inputs, Sources, Math, Sinks), pins by type (trigger white, number teal, audio blue as the audio graph's,
-  # notes orange as the Nox editor's PinNotes),
-  # the selected node's outline (Warning), and the dials' / sliders' parts.
-  StudioNodeEvent: "#7A5A9E"
-  StudioNodeSource: "#3F6AA8"
-  StudioNodeMixer: "#3F824A"
-  StudioNodeOutput: "#3F8A5C"
-  StudioPinTrigger: "#F2F2F2"
-  StudioPinFloat: "#73D1BD"
-  StudioPinAudio: "#6699FF"
-  StudioPinNotes: "#FFA759"
-  StudioNodeSelected: "#FFCC66"
-  StudioInset: "#1F2430"
-  StudioDialTrack: "#343A48"
-  StudioDialBody: "#2D3343"
-  StudioSliderFill: "#343A48"
-  StudioSliderKnob: "#CAC8C1"
-  # The piano roll (src/App/StudioPianoRoll.cpp): bar and beat lines, the black keys' rows, the ruler, the velocity lane, the
-  # shade past the song's end, the selection box, the selected notes' outline, the keys.
-  StudioRollBar: "#3A4152"
-  StudioRollBeat: "#2C3240"
-  StudioRollRuler: "#181C26"
-  StudioRollLane: "#242936"
-  StudioRollPastEnd: "#00000033"
-  StudioRollBox: "#FEFAEC1F"
-  StudioNoteSelected: "#FEFAEC"
-  StudioRollBlackRow: "#00000022"
-  StudioKeyWhite: "#CAC8C1"
-  StudioKeyBlack: "#181C26"
+  # ---- NoxStudio (Modern Flat Design) ----
+  # Track colours: crisp, vibrant semantic flat accents.
+  StudioTrack0: "#2DD4BF"
+  StudioTrack1: "#38BDF8"
+  StudioTrack2: "#F59E0B"
+  StudioTrack3: "#FB7185"
+  StudioTrack4: "#A78BFA"
+  StudioTrack5: "#34D399"
+  # Semantic flat accents (Generators, Drivers/Notes, Modulators, Effects, Mixer, Memory Cards, Playhead).
+  StudioNodeGenerator: "#2DD4BF"
+  StudioAccentGen: "#2DD4BF"
+  StudioNodeDriver: "#F59E0B"
+  StudioAccentNote: "#F59E0B"
+  StudioNodeMod: "#A78BFA"
+  StudioAccentMod: "#A78BFA"
+  StudioNodeEffect: "#38BDF8"
+  StudioAccentFx: "#38BDF8"
+  StudioNodeMixer: "#34D399"
+  StudioAccentMix: "#34D399"
+  StudioNodeCard: "#FB7185"
+  StudioAccentCard: "#FB7185"
+  StudioPlayhead: "#FF5757"
+  StudioAccentPlay: "#FF5757"
+  # Legacy/existing graph node & pin tokens mapped to the flat semantic palette.
+  StudioNodeEvent: "#F59E0B"
+  StudioNodeSource: "#2DD4BF"
+  StudioNodeOutput: "#34D399"
+  StudioPinTrigger: "#EDF2F7"
+  StudioPinFloat: "#A78BFA"
+  StudioPinAudio: "#38BDF8"
+  StudioPinNotes: "#F59E0B"
+  StudioNodeSelected: "#EDF2F7"
+  StudioInset: "#1B1F27"
+  StudioDialTrack: "#343B4B"
+  StudioDialBody: "#2B313E"
+  StudioSliderFill: "#2DD4BF"
+  StudioSliderKnob: "#EDF2F7"
+  # The piano roll: crisp structural grid on lifted slate canvas.
+  StudioRollBg: "#1E222B"
+  StudioRollWhiteRow: "#252B36"
+  StudioRollBlackRow: "#1E232C"
+  StudioGridBar: "#465066"
+  StudioGridBeat: "#313847"
+  StudioGridSub: "#282E3B"
+  StudioRollBar: "#465066"
+  StudioRollBeat: "#313847"
+  StudioRollRuler: "#232833"
+  StudioRollLane: "#232833"
+  StudioRollPastEnd: "#0E111744"
+  StudioRollBox: "#2DD4BF28"
+  StudioNoteSelected: "#EDF2F7"
+  StudioKeyWhite: "#D6DCE6"
+  StudioKeyBlack: "#1A1E26"
 
 # Switches the editor reads (UITheme::GetSetting).
 settings:
@@ -1042,12 +1017,12 @@ styles:
     corner_radius: 0
     padding: [12, 6]
 
-  # Buttons: SemiBold text, every button the same (no coloured "primary" button), text centred.
+  # Buttons: crisp flat surfaces with 1px structural hairline border.
   Button:
     fill: "$Control"
-    border_color: "$Control"
-    border_thickness: 0
-    corner_radius: 4
+    border_color: "$Border"
+    border_thickness: 1.0
+    corner_radius: 3
     padding: [18, 10]
     height: 40
     text_color: "$Text"
@@ -1063,43 +1038,43 @@ styles:
 
   "Button:hover":
     fill: "$ControlHover"
-    border_color: "$ControlHover"
+    border_color: "$BorderHover"
     text_color: "$Text"
 
   "Button:pressed":
     fill: "$ControlPressed"
-    border_color: "$ControlPressed"
+    border_color: "$BorderHover"
 
   "Button:disabled":
     fill: "$ControlDisabled"
-    border_color: "$ControlDisabled"
+    border_color: "$Border"
     text_color: "$TextFaint"
 
   # Every button looks the same (no coloured "primary" button).
   "Button.primary":
     fill: "$Control"
-    border_color: "$Control"
+    border_color: "$Border"
     text_color: "$Text"
 
   "Button.primary:hover":
     fill: "$ControlHover"
-    border_color: "$ControlHover"
+    border_color: "$BorderHover"
 
   "Button.primary:pressed":
     fill: "$ControlPressed"
-    border_color: "$ControlPressed"
+    border_color: "$BorderHover"
 
   "Button.primary:disabled":
     fill: "$ControlDisabled"
-    border_color: "$ControlDisabled"
+    border_color: "$Border"
     text_color: "$TextFaint"
 
-  # A drop-down (UIDropdown): a button's shape with the picked value in regular text, like a field's.
+  # A drop-down (UIDropdown): crisp flat surface with 1px structural hairline border.
   Dropdown:
     fill: "$Control"
-    border_color: "$Control"
-    border_thickness: 0
-    corner_radius: 4
+    border_color: "$Border"
+    border_thickness: 1.0
+    corner_radius: 2
     padding: [14, 10]
     height: 40
     text_color: "$Text"
@@ -1109,15 +1084,15 @@ styles:
 
   "Dropdown:hover":
     fill: "$ControlHover"
-    border_color: "$ControlHover"
+    border_color: "$BorderHover"
 
   "Dropdown:pressed":
     fill: "$ControlPressed"
-    border_color: "$ControlPressed"
+    border_color: "$BorderHover"
 
   "Dropdown:disabled":
     fill: "$ControlDisabled"
-    border_color: "$ControlDisabled"
+    border_color: "$Border"
     text_color: "$TextFaint"
 
   "Dropdown.panel":
@@ -1237,7 +1212,7 @@ styles:
     fill: "$FieldFill"
     border_color: "$FieldEdge"
     border_thickness: 1.0
-    corner_radius: 4
+    corner_radius: 2
     padding: [12, 10]
     height: 40
     text_color: "$Text"
@@ -1261,7 +1236,7 @@ styles:
     fill: "$FieldFill"
     border_color: "$FieldEdge"
     border_thickness: 1.0
-    corner_radius: 4
+    corner_radius: 2
     padding: [12, 10]
     height: 40
     text_color: "$Text"
@@ -1466,36 +1441,39 @@ styles:
     padding: 0
     gap: 2
 
-  # A tool: no fill at rest, one tone step under the mouse; the tool in use ("on") the lifted tone with the text colour.
+  # A tool: integrated flat button, transparent at rest, crisp surface lift on hover/active.
   ToolButton:
     fill: "#00000000"
     border_color: "#00000000"
     border_thickness: 0
-    corner_radius: 4
+    shadow_blur: 0
+    corner_radius: 2
     padding: [8, 0]
-    height: 30
-    font_size: 14
+    height: 28
+    font_size: 13.5
     font: Medium
     text_color: "$TextMuted"
-    transition_ms: 80
+    transition_ms: 70
 
   "ToolButton:hover":
-    fill: "$Surface2"
-    border_color: "$Surface2"
+    fill: "#323948"
+    border_color: "#323948"
     text_color: "$Text"
 
   "ToolButton:pressed":
     fill: "$Surface3"
     border_color: "$Surface3"
+    text_color: "$Text"
 
   "ToolButton.on":
-    fill: "$Surface3"
-    border_color: "$Surface3"
+    fill: "#384152"
+    border_color: "#384152"
     text_color: "$Text"
 
   "ToolButton.on:hover":
-    fill: "$SurfaceOn"
-    border_color: "$SurfaceOn"
+    fill: "#424C60"
+    border_color: "#424C60"
+    text_color: "#FFFFFF"
 
   # A switch that is on and silences something (the Mixer's Mute while muting): Danger on a Danger tint.
   "ToolButton.danger":
@@ -1659,28 +1637,22 @@ styles:
     padding: 0
     gap: 2
 
-  # Popups float: a soft shadow and a faint edge so they read against panels of the same grey.
+  # Popups: flat elevated surface with crisp 1px border, zero muddy drop shadows.
   MenuPopup:
     fill: "$Surface1"
-    border_color: "$Surface2"
+    border_color: "$BorderHover"
     border_thickness: 1.0
-    shadow_color: "#0000008C"
-    shadow_offset: [0, 8]
-    shadow_blur: 18
-    corner_radius: 6
+    shadow_blur: 0
+    corner_radius: 3
     padding: [6, 6]
     child_variant: inset
 
-  # A small floating card under a viewport bar's button (camera speed, the viewport's options, the layouts): no explanations in it,
-  # a label and its control per row; tooltips say more.
   Popover:
     fill: "$Surface1"
-    border_color: "$Surface2"
+    border_color: "$BorderHover"
     border_thickness: 1.0
-    shadow_color: "#0000008C"
-    shadow_offset: [0, 8]
-    shadow_blur: 18
-    corner_radius: 6
+    shadow_blur: 0
+    corner_radius: 3
     padding: [12, 10]
     gap: 10
     child_variant: inset
@@ -1699,22 +1671,18 @@ styles:
   ".PopoverSegments":
     width: 180
 
-  # A dialog (UIModal, the New Project dialog): concept F's page colour, so its #1E2129 buttons and #1C1F27 fields read as on the
-  # Input page; a faint edge and a shadow lift it off the dimmed window behind it.
   Dialog:
-    fill: "$Background"
-    border_color: "$Border"
+    fill: "$Surface0"
+    border_color: "$BorderHover"
     border_thickness: 1.0
-    shadow_color: "#0000008C"
-    shadow_offset: [0, 10]
-    shadow_blur: 24
-    corner_radius: 8
+    shadow_blur: 0
+    corner_radius: 3
     padding: 18
 
   MenuItem:
     fill: "#00000000"
     border_thickness: 0
-    corner_radius: 4
+    corner_radius: 2
     padding: [12, 7]
     text_color: "$Text"
     font_size: 16
@@ -1939,18 +1907,17 @@ styles:
   "TreeRow:hover":
     fill: "$Surface1"
 
-  # Tooltips wrap at 320.
+  # Tooltips wrap at 320: flat elevated chip with 1px hairline border.
   Tooltip:
     fill: "$Surface2"
-    border_thickness: 0
+    border_color: "$BorderHover"
+    border_thickness: 1.0
     max_width: 320
-    shadow_color: "#0000008C"
-    shadow_offset: [0, 6]
-    shadow_blur: 14
-    corner_radius: 4
-    padding: [12, 8]
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [10, 7]
     text_color: "$Text"
-    font_size: 15
+    font_size: 14
 
   # The New Project dialog (ProjectManagerView::OpenNewProjectDialog): the templates at the left, the picked one with the form at
   # the right. Its sizes all live here.
@@ -2298,7 +2265,7 @@ styles:
     fill: "$CardPill"
     border_color: "$CardPill"
     border_thickness: 0
-    corner_radius: 12
+    corner_radius: 3
     padding: [10, 0]
     height: 24
     text_color: "$Text"
@@ -2343,39 +2310,44 @@ styles:
     fill: "$Surface3"
     text_color: "$Text"
 
-  # ---- NoxStudio (src/App/StudioWindow.cpp; sleek 1-panel workstation) ----
+  # ---- NoxStudio (Modern Flat Workstation) ----
   StudioRoot:
-    fill: "$TabRow"
+    fill: "$Background"
     border_thickness: 0
+    shadow_blur: 0
     corner_radius: 0
     padding: 0
   StudioBody:
-    padding: 4
+    padding: 0
     gap: 0
   StudioUnifiedPanel:
-    fill: "$Surface0"
-    border_color: "$Border"
-    border_thickness: 1
-    corner_radius: 6
-    padding: 0
-  StudioTopBar:
-    fill: "$WorkArea"
+    fill: "$Background"
     border_thickness: 0
+    shadow_blur: 0
     corner_radius: 0
-    padding: [10, 4]
+    padding: 0
+    gap: 1
+    divider: "$Border"
+  StudioTopBar:
+    fill: "$Surface0"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 0
+    padding: [12, 5]
     gap: 10
   StudioSongTitle:
-    font_size: 15
+    font_size: 14.5
     font: SemiBold
     text_color: "$Text"
     padding: [4, 0, 8, 0]
   ".StudioAddDrop":
     width: 156
-    height: 30
+    height: 28
     font_size: 13
   StudioInspector:
-    fill: "$WorkArea"
+    fill: "$Surface0"
     border_thickness: 0
+    shadow_blur: 0
     corner_radius: 0
     padding: 0
   ".StudioInspectorWidth":
@@ -2393,56 +2365,64 @@ styles:
     width: 78
   StudioWorkspace:
     padding: 0
-    gap: 0
+    gap: 1
+    divider: "$Border"
+  StudioRollColumn:
+    padding: 0
+    gap: 1
+    divider: "$Border"
   StudioSidebar:
-    fill: "$WorkArea"
+    fill: "$Surface0"
     border_thickness: 0
+    shadow_blur: 0
     corner_radius: 0
-    padding: 8
-    gap: 6
+    padding: [6, 6]
+    gap: 5
   ".StudioPaletteWidth":
-    width: 218
+    width: 214
   StudioPaletteFxDot:
-    fill: "#B885F2"
+    fill: "$StudioAccentFx"
     border_thickness: 0
-    corner_radius: 2
-    width: 4
+    corner_radius: 1
+    width: 3
   StudioPaletteInstDot:
-    fill: "$Accent"
+    fill: "$StudioAccentGen"
     border_thickness: 0
-    corner_radius: 2
-    width: 4
+    corner_radius: 1
+    width: 3
   ".StudioPaletteSection":
-    padding: [0, 10, 0, 2]
+    padding: [4, 8, 4, 2]
   ".StudioSidebarWidth":
     width: 268
   StudioSidebarHeader:
     padding: [4, 2]
     gap: 4
   StudioSidebarCount:
-    font_size: 12
+    font_size: 11.5
     font: SemiBold
-    text_color: "$TextMuted"
-    padding: [6, 0]
+    text_color: "$TextFaint"
+    padding: [4, 0]
   StudioTrackScroll:
     padding: 0
   StudioTrackRow:
-    fill: "$Surface0"
+    fill: "#00000000"
+    border_color: "#00000000"
     border_thickness: 0
-    corner_radius: 5
-    padding: [6, 6]
-    gap: 6
-  "StudioTrackRow.hover":
-    fill: "$Surface1"
-  "StudioTrackRow.on":
-    fill: "$Surface2"
-  "StudioTrackRow.on:hover":
-    fill: "$Surface2"
-  StudioTrackAccent:
-    fill: "$PropertyLabel"
-    border_thickness: 0
+    shadow_blur: 0
     corner_radius: 2
-    width: 4
+    padding: [8, 4]
+    gap: 7
+  "StudioTrackRow.hover":
+    fill: "#2E3543"
+  "StudioTrackRow.on":
+    fill: "#353D4E"
+  "StudioTrackRow.on:hover":
+    fill: "#3C4558"
+  StudioTrackAccent:
+    fill: "$TextMuted"
+    border_thickness: 0
+    corner_radius: 1
+    width: 3
   "StudioTrackAccent.StudioTrack0":
     fill: "$StudioTrack0"
   "StudioTrackAccent.StudioTrack1":
@@ -2456,12 +2436,12 @@ styles:
   "StudioTrackAccent.StudioTrack5":
     fill: "$StudioTrack5"
   StudioTrackName:
-    font_size: 13.5
-    font: SemiBold
+    font_size: 13
+    font: Medium
     text_color: "$Text"
   StudioTrackSub:
     font_size: 11.5
-    text_color: "$TextMuted"
+    text_color: "$TextFaint"
   ".StudioMiniMeter":
     width: 6
     height: 26
@@ -2470,18 +2450,19 @@ styles:
     padding: [6, 0]
     font_size: 12
   StudioAddBar:
-    fill: "$Surface0"
-    border_thickness: 0
-    corner_radius: 5
+    fill: "$Surface1"
+    border_color: "$Border"
+    border_thickness: 1
+    corner_radius: 3
     padding: 4
     gap: 4
   StudioStage:
-    fill: "$Surface0"
+    fill: "$Background"
     border_thickness: 0
     corner_radius: 0
     padding: 0
   StudioRackHost:
-    fill: "$WorkArea"
+    fill: "$Surface0"
     border_thickness: 0
     corner_radius: 0
     padding: 0
@@ -2490,7 +2471,7 @@ styles:
   StudioRackBadge:
     font_size: 11.5
     font: SemiBold
-    text_color: "$Accent"
+    text_color: "$StudioAccentGen"
     padding: [4, 0]
   ".StudioVoicesScalar":
     width: 56
@@ -2505,15 +2486,182 @@ styles:
     gap: 6
   StudioCard:
     fill: "$Surface0"
-    border_thickness: 0
-    corner_radius: 6
+    border_color: "$Border"
+    border_thickness: 1
+    shadow_blur: 0
+    corner_radius: 3
     padding: 0
+  # Integrated flat studio bar, part chips, memory cards, category tabs, timecode, and track tabs.
+  StudioPartsBar:
+    fill: "$Surface0"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 0
+    padding: [10, 4]
+    gap: 4
+  StudioPartChip:
+    fill: "#00000000"
+    border_color: "#00000000"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [10, 4]
+    height: 24
+    text_color: "#9AA6B8"
+    font_size: 12
+    font: SemiBold
+    transition_ms: 70
+  "StudioPartChip:hover":
+    fill: "#2E3543"
+    border_color: "#2E3543"
+    text_color: "$Text"
+  "StudioPartChip.on":
+    fill: "#333B4C"
+    border_color: "$StudioAccentNote"
+    border_thickness: 1
+    text_color: "#FFFFFF"
+  "StudioPartChip.on:hover":
+    fill: "#3B4457"
+    border_color: "$StudioAccentNote"
+    border_thickness: 1
+    text_color: "#FFFFFF"
+  StudioCardShelf:
+    fill: "$Surface0"
+    border_color: "$Border"
+    border_thickness: 1
+    shadow_blur: 0
+    corner_radius: 0
+    padding: [10, 6]
+    gap: 8
+  StudioMemoryCard:
+    fill: "#00000000"
+    border_color: "#00000000"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [8, 5]
+    gap: 7
+    text_color: "$Text"
+    font_size: 12.5
+    font: Medium
+    transition_ms: 70
+  "StudioMemoryCard.hover":
+    fill: "#2E3543"
+  "StudioMemoryCard:hover":
+    fill: "#2E3543"
+  "StudioMemoryCard.on":
+    fill: "#353D4E"
+  StudioCategoryTab:
+    fill: "#00000000"
+    border_color: "#00000000"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [7, 5]
+    height: 26
+    text_color: "#9AA6B8"
+    font_size: 12
+    font: SemiBold
+    transition_ms: 70
+  "StudioCategoryTab:hover":
+    fill: "#2E3543"
+    text_color: "$Text"
+  "StudioCategoryTab.on":
+    fill: "#313847"
+    text_color: "$Text"
+  "StudioCategoryTab.on:hover":
+    fill: "#384152"
+    text_color: "#FFFFFF"
+  StudioTrackTab:
+    fill: "#00000000"
+    border_color: "#00000000"
+    border_thickness: 0
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [9, 0]
+    height: 26
+    text_color: "#9AA6B8"
+    font_size: 12.5
+    font: SemiBold
+    transition_ms: 70
+  "StudioTrackTab:hover":
+    fill: "#2E3543"
+    text_color: "$Text"
+  "StudioTrackTab.on":
+    fill: "#353D4E"
+    text_color: "#FFFFFF"
+  "StudioTrackTab.on:hover":
+    fill: "#3E4759"
+    text_color: "#FFFFFF"
+  StudioTimecode:
+    fill: "#1B1F27"
+    border_color: "#384050"
+    border_thickness: 1
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [10, 3]
+    height: 26
+    text_color: "$Text"
+    font_size: 13
+    font: SemiBold
+  ".StudioPlay":
+    fill: "#2E3543"
+    border_color: "#455066"
+    border_thickness: 1
+    corner_radius: 2
+    height: 26
+    text_color: "#EDF2F7"
+  ".StudioPlay:hover":
+    fill: "#394254"
+    border_color: "#55637D"
+    text_color: "#FFFFFF"
+  ".StudioPlay.on":
+    fill: "#2DD4BF"
+    border_color: "#2DD4BF"
+    text_color: "#0E131A"
+  ".StudioPlay.on:hover":
+    fill: "#3EE4CF"
+    border_color: "#3EE4CF"
+    text_color: "#0E131A"
+  StudioBadge:
+    fill: "$Surface2"
+    border_color: "$Border"
+    border_thickness: 1
+    shadow_blur: 0
+    corner_radius: 2
+    padding: [6, 2]
+    height: 20
+    text_color: "$TextMuted"
+    font_size: 11
+    font: SemiBold
+  "StudioBadge.gen":
+    border_color: "$StudioAccentGen"
+    text_color: "$StudioAccentGen"
+  "StudioBadge.note":
+    border_color: "$StudioAccentNote"
+    text_color: "$StudioAccentNote"
+  "StudioBadge.mod":
+    border_color: "$StudioAccentMod"
+    text_color: "$StudioAccentMod"
+  "StudioBadge.fx":
+    border_color: "$StudioAccentFx"
+    text_color: "$StudioAccentFx"
+  "StudioBadge.mix":
+    border_color: "$StudioAccentMix"
+    text_color: "$StudioAccentMix"
+  "StudioBadge.card":
+    border_color: "$StudioAccentCard"
+    text_color: "$StudioAccentCard"
+  "StudioBadge.play":
+    border_color: "$StudioAccentPlay"
+    text_color: "$StudioAccentPlay"
   # The column of the Mixer over Export, right of Instruments.
   ".StudioRightWidth":
     width: 620
   # The tool strip's fields.
   StudioTime:
     font_size: 14
+    font: SemiBold
     text_color: "$Text"
     padding: [6, 0]
   ".StudioTimeWidth":
@@ -2521,14 +2669,15 @@ styles:
   ".StudioBarWidth":
     width: 84
   StudioFieldLabel:
-    font_size: 14
+    font_size: 13
     text_color: "$TextMuted"
     padding: [6, 0]
   ".StudioTempo":
     width: 96
-  # The graph's canvas.
+    height: 26
+  # The graph's canvas: deep charcoal-obsidian.
   StudioGraph:
-    fill: "$Surface0"
+    fill: "$Background"
     font_size: 13
   # The panel of the node you clicked: its tab row, the hint at the right, the panel's height.
   StudioPanelTabs:
@@ -2539,30 +2688,30 @@ styles:
     gap: 0
   StudioPanelHint:
     font_size: 13
-    text_color: "$TextMuted"
+    text_color: "$TextFaint"
     padding: [10, 0]
   StudioDock:
     fill: "$Surface0"
     border_thickness: 0
     corner_radius: 0
     padding: 0
-  # The Piano Roll's sizes: a key's row, the keys' column, the ruler, the velocity lane (at most 35 % of the roll's height), how
-  # near a note's end the mouse resizes it.
+  # The Piano Roll's sizes: a key's row, the keys' column, the ruler, the velocity lane, how near a note's end the mouse resizes it.
   StudioPianoRoll:
-    fill: "$Surface0"
+    fill: "$StudioRollBg"
     font_size: 11
     row_height: 16
     keys_width: 64
     ruler_height: 22
     velocity_height: 56
     edge_grab: 6
-  # Its tool row: Draw, Grid, Fit, Undo / Redo, the hint.
+  # Its tool row: Track tabs, Draw, Grid, Fit, Undo / Redo, the hint.
   StudioRollTools:
-    fill: "$WorkArea"
+    fill: "$Surface0"
     border_thickness: 0
+    shadow_blur: 0
     corner_radius: 0
-    padding: [6, 2]
-    gap: 10
+    padding: [8, 4]
+    gap: 8
   StudioRollLabel:
     font_size: 13
     text_color: "$TextMuted"
@@ -2570,14 +2719,14 @@ styles:
   ".StudioRollGrid":
     width: 84
     height: 30
-    font_size: 14
+    font_size: 13.5
   StudioRollHint:
-    font_size: 13
-    text_color: "$TextMuted"
+    font_size: 12.5
+    text_color: "$TextFaint"
     padding: [10, 0]
   StudioEmpty:
     font_size: 15
-    text_color: "$TextMuted"
+    text_color: "$TextFaint"
     padding: [0, 40]
   # The instrument's panel: what it is (left), the big dials, the note (right).
   StudioInstrumentPanel:

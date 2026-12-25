@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -34,6 +35,7 @@ namespace NoxStudio
         std::function<void()> ShowExportWav;
         std::function<void()> ShowExportMidi;
         std::function<void()> Quit;
+        std::filesystem::path DataFolder; // persisted user data (e.g. MemoryCards)
     };
 
     // NoxStudio's single-panel modular music workstation:
@@ -96,11 +98,21 @@ namespace NoxStudio
             void Follow(const MeterReading& reading, float dt);
         };
 
+        enum class PaletteTab : uint8_t { Inst, Notes, Mod, FX, Cards };
+
         NoxUI::Ref<NoxUI::UIElement> BuildMenuBar();
         NoxUI::Ref<NoxUI::UIElement> BuildTopBar();
         NoxUI::Ref<NoxUI::UIElement> BuildNodePalette();
         NoxUI::Ref<NoxUI::UIElement> BuildRollTools();
+        NoxUI::Ref<NoxUI::UIElement> BuildPartsBar();
         NoxUI::Ref<NoxUI::UIElement> BuildFooter();
+
+        void RebuildPaletteContent();
+        void RebuildPartsBar();
+        std::filesystem::path MemoryCardsFolder() const;
+        void SaveSelectedTrackToCard();
+        void ApplyModPreset(const std::string& label, const std::function<bool(size_t track)>& apply);
+        void ToggleDriverOnSelected(const std::string& label, const std::function<bool(size_t track, TrackDrivers& drivers)>& toggle);
 
         void Ask(std::string title, std::vector<std::string> lines, std::vector<NoxUI::UIModal::Button> buttons, const NoxUI::Ref<NoxUI::UIElement>& extra = nullptr);
         void IfSaved(const std::string& before, std::function<void()> then);
@@ -135,8 +147,12 @@ namespace NoxStudio
         NoxUI::Ref<StudioGraphView> m_Graph;
         NoxUI::Ref<PianoRollView> m_PianoRoll;
         NoxUI::Ref<NoxUI::UIStackBox> m_TrackPills;
+        NoxUI::Ref<NoxUI::UIStackBox> m_PaletteList;
+        NoxUI::Ref<NoxUI::UIStackBox> m_PartsBar;
         NoxUI::Ref<NoxUI::UILabel> m_StatusLabel;
 
+        PaletteTab m_PaletteTab = PaletteTab::Inst;
+        bool m_TypingKeys = false; // Typing Keyboard to Piano Keyboard
         int m_SelectedTrack = -1;
         std::string m_Status;
         bool m_StatusError = false;
@@ -146,6 +162,7 @@ namespace NoxStudio
         std::array<MeterState, StudioPlayer::kMaxTracks> m_TrackMeters{};
         MeterState m_MasterMeter;
         double m_LastMeterTime = -1.0;
+        std::chrono::steady_clock::time_point m_LastTickTime = std::chrono::steady_clock::now();
 
         struct RenderWorker
         {

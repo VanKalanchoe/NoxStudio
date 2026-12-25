@@ -72,6 +72,10 @@ namespace NoxStudio
         bool DeleteSelectedLine(); // false: none is selected
         // The track's level now (linear peak, 0 = silent): the instrument node's light.
         std::function<float(size_t track)> TrackLevel;
+        // Updates live per-track linear peak levels (0..1) for instrument LEDs, art, and Mixer VU meters.
+        void SetTrackLevels(const std::vector<float>& levels);
+        // Advances monotonic animation clock (seconds) for animated art and flowing wire pulses.
+        void AdvanceAnimation(float dtSeconds);
         // Bumped by the window when values change outside the graph (the panel's dials, the mixer card's faders).
         uint64_t ExternalRevision = 0;
 
@@ -95,7 +99,27 @@ namespace NoxStudio
             bool Collapsed = false;
             float Height = 0.0f; // as it was when the nodes were laid out
         };
-        enum class HitKind : uint8_t { Node, Dial, Slider, Mute, Solo, Collapse, VoicesDown, VoicesUp, Mode, RemoveEffect, BypassEffect };
+        enum class HitKind : uint8_t
+        {
+            Node,
+            Dial,
+            Slider,
+            PanSlider,
+            MasterSlider,
+            Mute,
+            Solo,
+            ClearMuteSolo,
+            Collapse,
+            VoicesDown,
+            VoicesUp,
+            Mode,
+            RemoveEffect,
+            BypassEffect,
+            GlideChip,
+            RemoveModulator,
+            DriverToggle,
+            StepCell
+        };
         struct Hit
         {
             NoxUI::UIRect Rect;
@@ -103,7 +127,7 @@ namespace NoxStudio
             int NodeIndex = -1;
             int Index = -1; // the dial, or the mixer input (= track)
         };
-        enum class Drag : uint8_t { None, Pan, MoveNode, Dial, Slider, Line };
+        enum class Drag : uint8_t { None, Pan, MoveNode, Dial, Slider, PanSlider, MasterSlider, Line };
 
         float NodeWidth(const Node& node) const;
         float NodeHeight(const Node& node) const;
@@ -129,6 +153,8 @@ namespace NoxStudio
         int DropTarget(NoxUI::UIVec2 position) const;
         void CutLine(const StudioSession::Line& line);
         void SetSliderFromX(size_t track, float x, bool fine, float dx);
+        void SetPanFromX(size_t track, float x, bool fine, float dx);
+        void SetMasterSliderFromX(float x, bool fine, float dx);
 
         StudioSession& m_Session;
         StudioPlayer& m_Player;
@@ -155,6 +181,11 @@ namespace NoxStudio
 
         // What the paint shows that changes outside events (for the state hash): lights, mix, the session's values.
         std::vector<uint8_t> m_Lights;
+        std::vector<float> m_TrackLevels;
+        bool m_HasExternalLevels = false;
+        float m_AnimTime = 0.0f;
+        int m_HoverNode = -1;
+        int m_HoverDial = -1;
         uint64_t m_ValuesHash = 0;
     };
 }

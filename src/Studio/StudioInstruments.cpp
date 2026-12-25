@@ -37,9 +37,12 @@ namespace NoxStudio
         static const std::vector<EffectInfo> s_List = []()
         {
             std::vector<EffectInfo> list;
-            for (AudioEffectType type : { AudioEffectType::EQ, AudioEffectType::Filter, AudioEffectType::Compressor, AudioEffectType::Limiter, AudioEffectType::Gate,
-                                          AudioEffectType::Distortion, AudioEffectType::Bitcrusher, AudioEffectType::Reverb, AudioEffectType::Delay,
-                                          AudioEffectType::Chorus, AudioEffectType::Flanger, AudioEffectType::Phaser, AudioEffectType::AutoPan })
+            for (AudioEffectType type : { AudioEffectType::Butter, AudioEffectType::Maximizer, AudioEffectType::Stutter, AudioEffectType::TapeStop,
+                                          AudioEffectType::Filter, AudioEffectType::Distortion, AudioEffectType::Bitcrusher, AudioEffectType::Formant,
+                                          AudioEffectType::Transient, AudioEffectType::StereoShaper, AudioEffectType::Tremolo, AudioEffectType::Reverb,
+                                          AudioEffectType::Delay, AudioEffectType::Chorus, AudioEffectType::Phaser, AudioEffectType::EQ,
+                                          AudioEffectType::Compressor, AudioEffectType::AutoPan, AudioEffectType::Gate, AudioEffectType::Flanger,
+                                          AudioEffectType::Limiter })
             {
                 const NoxAudio::AudioEffectInfo& info = NoxAudio::GetAudioEffectInfo(type);
                 EffectInfo effect{ info.Name, info.Description, type, {} };
@@ -93,14 +96,22 @@ namespace NoxStudio
     {
         // Settings that are heard as soon as the effect is there (NoxAudio's own defaults leave an EQ or a filter without a sound).
         static const std::map<AudioEffectType, std::vector<std::pair<std::string, float>>> kStart = {
+            { AudioEffectType::Butter, { { "Warmth", 0.65f }, { "Glue", 0.55f }, { "Tone", 7200.0f }, { "Mix", 0.85f } } },
+            { AudioEffectType::Maximizer, { { "Amount", 0.65f }, { "Preset", 0.0f }, { "Mix", 1.0f } } },
+            { AudioEffectType::Stutter, { { "Division", 2.0f }, { "Gate", 0.55f }, { "Repeat", 0.70f }, { "Mix", 0.85f } } },
+            { AudioEffectType::TapeStop, { { "Mode", 0.0f }, { "Rate", 1.0f }, { "Depth", 0.80f }, { "Mix", 0.85f } } },
+            { AudioEffectType::StereoShaper, { { "Width", 1.45f }, { "Spread", 8.0f }, { "Mix", 1.0f } } },
+            { AudioEffectType::Transient, { { "Attack", 0.60f }, { "Sustain", -0.15f }, { "Mix", 1.0f } } },
+            { AudioEffectType::Formant, { { "Vowel", 1.5f }, { "Resonance", 6.0f }, { "Mix", 0.80f } } },
+            { AudioEffectType::Tremolo, { { "Rate", 4.0f }, { "Depth", 0.75f }, { "Shape", 0.0f }, { "Spread", 0.35f } } },
             { AudioEffectType::EQ, { { "Low Frequency", 110.0f }, { "Low Gain", 3.0f }, { "Low Mid Frequency", 1000.0f }, { "High Frequency", 7000.0f } } },
-            { AudioEffectType::Filter, { { "Frequency", 2400.0f }, { "Resonance", 2.0f } } },
-            { AudioEffectType::Distortion, { { "Type", 3.0f }, { "Tone", 6000.0f }, { "Mix", 0.6f }, { "Output", -4.0f } } },
-            { AudioEffectType::Bitcrusher, { { "Bits", 6.0f }, { "Sample Rate", 6000.0f }, { "Mix", 0.75f } } },
-            { AudioEffectType::Reverb, { { "Decay Time", 2.4f }, { "Room Size", 0.8f }, { "Wet", -8.0f } } },
-            { AudioEffectType::Delay, { { "Mode", 1.0f }, { "Time Left", 220.0f }, { "Time Right", 330.0f }, { "Feedback", 0.35f }, { "Wet", -10.0f } } },
-            { AudioEffectType::Chorus, { { "Depth", 4.0f }, { "Spread", 0.85f } } },
-            { AudioEffectType::Phaser, { { "Rate", 0.4f }, { "Depth", 0.75f }, { "Frequency", 900.0f } } }
+            { AudioEffectType::Filter, { { "Frequency", 1800.0f }, { "Resonance", 2.4f } } },
+            { AudioEffectType::Distortion, { { "Type", 3.0f }, { "Drive", 14.0f }, { "Tone", 6000.0f }, { "Mix", 0.75f }, { "Output", -4.0f } } },
+            { AudioEffectType::Bitcrusher, { { "Bits", 6.0f }, { "Sample Rate", 6000.0f }, { "Mix", 0.80f } } },
+            { AudioEffectType::Reverb, { { "Decay Time", 2.4f }, { "Room Size", 0.8f }, { "Wet", -7.0f } } },
+            { AudioEffectType::Delay, { { "Mode", 1.0f }, { "Time Left", 220.0f }, { "Time Right", 330.0f }, { "Feedback", 0.38f }, { "Wet", -9.0f } } },
+            { AudioEffectType::Chorus, { { "Depth", 4.5f }, { "Spread", 0.90f } } },
+            { AudioEffectType::Phaser, { { "Rate", 0.45f }, { "Depth", 0.80f }, { "Frequency", 900.0f } } }
         };
         NoxAudio::MusicEffect effect;
         if (const EffectInfo* info = FindStudioEffect(name))

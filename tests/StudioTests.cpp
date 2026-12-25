@@ -744,9 +744,9 @@ namespace
         std::filesystem::remove_all(folder);
     }
 
-    void TestStudioLibraryAndPS1Boot()
+    void TestStudioLibraryAndDemos()
     {
-        std::printf("[Test] new studio instruments, Bass dial, PS1 Boot demo, and MIDI upgrade ...\n");
+        std::printf("[Test] new studio instruments, Bass dial, original demo, and MIDI upgrade ...\n");
         StudioPlayer player;
         StudioSession session(player);
         std::string error;
@@ -781,15 +781,14 @@ namespace
             }
         }
 
-        // PS1 Boot demo loads, has 3 tracks (Sub Bass, SCE Pad, PS Chimes with Auto-Pan + Reverb), renders cleanly with zero clipping.
-        CHECK(session.LoadDemo("PS1 Boot", error));
+        // Original Grand Waltz demo loads, has >= 3 tracks, renders cleanly with zero clipping.
+        CHECK(session.LoadDemo("Hearth & Quests (Grand Waltz)", error));
         CHECK(session.TrackCount() >= 3);
-        CHECK(session.Effects(2).size() >= 2); // Auto-Pan + Reverb
         session.RenderStems();
         CHECK(session.Warnings().empty());
-        const std::vector<float> ps1 = MixAll(player, session.LengthFrames());
-        CHECK(ChannelPeak(ps1, 0) > 0.1f && ChannelPeak(ps1, 0) <= 1.0f);
-        CHECK(ChannelPeak(ps1, 1) > 0.1f && ChannelPeak(ps1, 1) <= 1.0f);
+        const std::vector<float> demo = MixAll(player, session.LengthFrames());
+        CHECK(ChannelPeak(demo, 0) > 0.1f && ChannelPeak(demo, 0) <= 1.0f);
+        CHECK(ChannelPeak(demo, 1) > 0.1f && ChannelPeak(demo, 1) <= 1.0f);
         CHECK(session.FramesToSeconds(session.LengthFrames()) > 12.0);
 
         // Effect Nodes: attaching Bitcrusher / Distortion / EQ changes the rendered audio and supports Undo/Redo.
@@ -985,7 +984,7 @@ int main(int argc, char** argv)
     TestEditingAndUndo();
     TestChordsAndVoices();
     TestExport();
-    TestStudioLibraryAndPS1Boot();
+    TestStudioLibraryAndDemos();
     TestSongFiles();
     TestRandomEdits();
     TestSamplesInSongs();

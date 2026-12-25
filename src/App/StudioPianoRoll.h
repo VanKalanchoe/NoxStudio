@@ -12,8 +12,7 @@
 namespace NoxStudio
 {
     // The Piano Roll: one track's notes to edit. Concept D docks it under the graph; its parts are concept A's: the keys on the left,
-    // a ruler with the bars on top, the notes, the velocity lane under them. How it is used follows Ableton Live's and LMMS's piano
-    // rolls (LMMS src/gui/editors/PianoRoll.cpp):
+    // a ruler with the bars on top, the notes, the velocity lane under them. Controls follow standard DAW piano roll conventions:
     //  - Notes: a click selects one (Shift or Ctrl+click adds / removes); drag a note to move the selected ones (in time on the
     //    grid, up / down by keys); drag a note's right or left end to make the selected ones longer / shorter; double-click the
     //    empty roll to draw a note (in Draw mode a single click draws, and dragging right sets its length); double-click or
@@ -114,7 +113,7 @@ namespace NoxStudio
         uint64_t m_LastClickMs = 0;
         NoxUI::UIVec2 m_LastClickPos{ -1000.0f, -1000.0f };
 
-        // A new note takes the length and velocity last drawn or set (as Ableton and LMMS do).
+        // A new note takes the length and velocity last drawn or set.
         double m_LastLength = 0.25;
         float m_LastVelocity = 0.8f;
 

@@ -5,6 +5,7 @@
 #include "StudioPianoRoll.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -115,6 +116,28 @@ namespace NoxStudio
             return text;
         }
 
+        std::string TimecodeText(double seconds)
+        {
+            seconds = std::max(0.0, seconds);
+            const uint64_t centis = static_cast<uint64_t>(std::llround(seconds * 100.0));
+            const uint64_t minutes = centis / 6000;
+            const uint64_t secs = (centis / 100) % 60;
+            const uint64_t cs = centis % 100;
+            char text[32];
+            std::snprintf(text, sizeof(text), "%llu:%02llu.%02llu",
+                          static_cast<unsigned long long>(minutes),
+                          static_cast<unsigned long long>(secs),
+                          static_cast<unsigned long long>(cs));
+            return text;
+        }
+
+        std::string UpperText(std::string s)
+        {
+            for (char& c : s)
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            return s;
+        }
+
         std::string BarText(double beats, double beatsPerBar)
         {
             beats = std::max(0.0, beats);
@@ -123,14 +146,27 @@ namespace NoxStudio
             return text;
         }
 
+        Ref<NoxUI::UIStackBox> AccentBar(const char* styleClass, const char* variant = "")
+        {
+            auto bar = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+            bar->StyleClass = styleClass;
+            if (variant && variant[0] != '\0')
+                bar->StyleVariant = variant;
+            bar->DrawBackground = true;
+            bar->WidthMode = UISizeMode::Auto;
+            bar->HeightMode = UISizeMode::Fill;
+            bar->HitTestMode = NoxUI::UIHitTestMode::None;
+            return bar;
+        }
+
         // A node item in the left Node Palette: click OR drag onto the Graph canvas to add it!
         class PaletteNodeItem final : public NoxUI::UIStackBox
         {
         public:
-            PaletteNodeItem(NoxUI::UIElement* dropTarget, std::function<void(bool shift)> onActivate)
+            PaletteNodeItem(NoxUI::UIElement* dropTarget, std::function<void(bool shift)> onActivate, const char* styleClass = "StudioTrackRow")
                 : UIStackBox(UIOrientation::Horizontal, 6.0f), m_DropTarget(dropTarget), m_OnActivate(std::move(onActivate))
             {
-                StyleClass = "StudioTrackRow";
+                StyleClass = styleClass;
                 DrawBackground = true;
                 PaddingFromStyle = true;
                 WidthMode = UISizeMode::Fill;
@@ -146,13 +182,13 @@ namespace NoxStudio
             }
             bool OnPointerMove(const NoxUI::UIPointerEvent&) override
             {
-                if (StyleVariant != "hover")
+                if (StyleVariant != "on" && StyleVariant != "hover")
                     StyleVariant = "hover";
                 return true;
             }
             bool OnPointerLeave(const NoxUI::UIPointerEvent&) override
             {
-                if (StyleVariant != "")
+                if (StyleVariant == "hover")
                     StyleVariant = "";
                 return true;
             }
@@ -194,6 +230,9 @@ namespace NoxStudio
     StudioWindow::StudioWindow(NoxUI::UIContext& context, StudioSession& session, StudioPlayer& player, StudioDocument& document, StudioWindowHost host)
         : m_Context(context), m_Session(session), m_Player(player), m_Document(document), m_Host(std::move(host))
     {
+        if (const std::filesystem::path cardsDir = MemoryCardsFolder(); !cardsDir.empty())
+            m_Session.Cards().LoadFromDirectory(cardsDir);
+
         m_Root = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
         m_Root->StyleClass = "StudioRoot";
         m_Root->DrawBackground = true;
@@ -317,6 +356,7 @@ namespace NoxStudio
         };
 
         auto rollColumn = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        rollColumn->StyleClass = "StudioRollColumn";
         rollColumn->WidthMode = UISizeMode::Fill;
         rollColumn->HeightMode = UISizeMode::Fill;
         rollColumn->AddChild(BuildRollTools());
@@ -336,6 +376,7 @@ namespace NoxStudio
         workspace->AddChild(rightSplit);
 
         panel->AddChild(workspace);
+        panel->AddChild(BuildPartsBar());
 
         auto body = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
         body->StyleClass = "StudioBody";
@@ -759,25 +800,26 @@ namespace NoxStudio
         SyncVariant(loop, [this]() { return m_Player.IsLooping() ? "on" : ""; });
         bar->AddChild(Group("ToolGroup", { start, play, stop, loop }));
 
-        auto time = Text("0:00.0 / 0:00.0", "StudioTime");
-        time->StyleClasses = { "StudioTimeWidth" };
-        auto barLbl = Text("Bar 1.1", "StudioTime");
-        barLbl->StyleClasses = { "StudioBarWidth" };
+        auto timecode = MakeUI<NoxUI::UILabel>("0:00.00  |  Bar 1.1");
+        timecode->StyleClass = "StudioTimecode";
+        timecode->DrawBackground = true;
+        timecode->PaddingFromStyle = true;
+        timecode->WidthMode = UISizeMode::Auto;
+        timecode->HeightMode = UISizeMode::Auto;
+        timecode->VAlign = UIAlignment::Center;
+        timecode->HitTestMode = NoxUI::UIHitTestMode::None;
         {
-            NoxUI::UILabel* timeRaw = time.get();
-            NoxUI::UILabel* barRaw = barLbl.get();
-            NoxUI::AppendSync(*time, [this, timeRaw, barRaw]()
+            NoxUI::UILabel* raw = timecode.get();
+            NoxUI::AppendSync(*timecode, [this, raw]()
             {
                 const uint64_t pos = m_Player.Position();
-                std::string t = TimeText(m_Session.FramesToSeconds(pos)) + " / " + TimeText(m_Session.FramesToSeconds(m_Session.LengthFrames()));
-                if (timeRaw->Text != t)
-                    timeRaw->Text = std::move(t);
-                std::string b = "Bar " + BarText(m_Session.FramesToBeats(pos), m_Session.Song().BeatsPerBar);
-                if (barRaw->Text != b)
-                    barRaw->Text = std::move(b);
+                std::string text = TimecodeText(m_Session.FramesToSeconds(pos)) + "  |  Bar " +
+                                   BarText(m_Session.FramesToBeats(pos), m_Session.Song().BeatsPerBar);
+                if (raw->Text != text)
+                    raw->Text = std::move(text);
             });
         }
-        bar->AddChild(Group("ToolGroup", { time, barLbl }));
+        bar->AddChild(Group("ToolGroup", { timecode }));
 
         auto tempo = MakeUI<NoxUI::UIDragScalar>(static_cast<float>(m_Session.Song().Tempo), 0.25f);
         tempo->Min = 20.0f;
@@ -813,9 +855,11 @@ namespace NoxStudio
 
         bar->AddChild(Filler());
 
-        auto fitBtn = ToolButton("Fit Graph", "lucide:scan", "Fit the song graph in view (F)", false,
+        auto saveCardBtn = ToolButton("+ Card", "lucide:plus", "Save selected track to a reusable Memory Card", false,
+                                      [this]() { SaveSelectedTrackToCard(); });
+        auto fitBtn = ToolButton("Fit", "lucide:scan", "Fit the song graph in view (F)", false,
                                  [this]() { m_Graph->FitAll(); m_Context.RequestRedraw(); });
-        bar->AddChild(Group("ToolGroup", { fitBtn }));
+        bar->AddChild(Group("ToolGroup", { saveCardBtn, fitBtn }));
 
         auto masterLbl = Text("Master", "StudioFieldLabel");
         auto masterMeter = MakeUI<NoxUI::UILevelMeter>(UIOrientation::Horizontal);
@@ -852,11 +896,11 @@ namespace NoxStudio
         return bar;
     }
 
-    // ---- Left Node Palette (Drag onto Graph canvas or click to add!) ------------------------------------------------------
+    // ---- Left Node Palette (Categorized Flat Tabs: Inst / Notes / Mod / FX / Cards) ---------------------------------------
 
     Ref<NoxUI::UIElement> StudioWindow::BuildNodePalette()
     {
-        auto sidebar = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+        auto sidebar = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 6.0f);
         sidebar->StyleClass = "StudioSidebar";
         sidebar->StyleClasses = { "StudioPaletteWidth" };
         sidebar->DrawBackground = true;
@@ -864,85 +908,626 @@ namespace NoxStudio
         sidebar->WidthMode = UISizeMode::Auto;
         sidebar->HeightMode = UISizeMode::Fill;
 
+        // 5 flat category tabs
+        auto tabRow = MakeUI<NoxUI::UIStackBox>(UIOrientation::Horizontal, 2.0f);
+        tabRow->WidthMode = UISizeMode::Fill;
+        tabRow->HeightMode = UISizeMode::Auto;
+
+        struct TabDef { PaletteTab Id; const char* Label; const char* Tooltip; };
+        constexpr TabDef kTabs[] = {
+            { PaletteTab::Inst,  "Inst",  "Instruments — click or drag to add a track (Shift+click swaps)" },
+            { PaletteTab::Notes, "Notes", "Note Drivers — Step Sequencer, Arp, Chords, Marbles" },
+            { PaletteTab::Mod,   "Mod",   "Modulators — Heart Sidechain, LFO, Random S&H, Glide" },
+            { PaletteTab::FX,    "FX",    "Audio Effects — click or drag onto graph to attach" },
+            { PaletteTab::Cards, "Cards", "Memory Card Bank — save and stamp reusable track cards" },
+        };
+        for (const TabDef& def : kTabs)
+        {
+            auto tab = MakeUI<NoxUI::UIButton>(def.Label, [this, id = def.Id]()
+            {
+                if (m_PaletteTab != id)
+                {
+                    m_PaletteTab = id;
+                    RebuildPaletteContent();
+                    m_Context.RequestRedraw();
+                }
+            });
+            tab->StyleClass = "StudioCategoryTab";
+            tab->AutoIcon = false;
+            tab->Tooltip = def.Tooltip;
+            tab->WidthMode = UISizeMode::Auto;
+            tab->HeightMode = UISizeMode::Auto;
+            tab->VAlign = UIAlignment::Center;
+            SyncVariant(tab, [this, id = def.Id]() { return m_PaletteTab == id ? "on" : ""; });
+            tabRow->AddChild(tab);
+        }
+        sidebar->AddChild(tabRow);
+
         auto scroll = MakeUI<NoxUI::UIScrollView>();
         scroll->StyleClass = "StudioTrackScroll";
         scroll->PaddingFromStyle = true;
         scroll->WidthMode = UISizeMode::Fill;
         scroll->HeightMode = UISizeMode::Fill;
 
-        auto list = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 3.0f);
-        list->WidthMode = UISizeMode::Fill;
-        list->HeightMode = UISizeMode::Auto;
-
-        // Effects section (attached to selected track's chain in the Graph)
-        list->AddChild(Text("EFFECT NODES (drag or click)", "TableHeader"));
-        for (const EffectInfo& fx : StudioEffectList())
-        {
-            const std::string name = fx.Name;
-            auto item = MakeUI<PaletteNodeItem>(m_Graph.get(), [this, name](bool)
-            {
-                AddEffectToSelected(name);
-            });
-            item->Tooltip = fx.Name + ": " + fx.Description + " — click or drag onto the graph to attach to the selected track";
-            auto dot = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
-            dot->StyleClass = "StudioPaletteFxDot";
-            dot->DrawBackground = true;
-            dot->WidthMode = UISizeMode::Auto;
-            dot->HeightMode = UISizeMode::Fill;
-            dot->HitTestMode = NoxUI::UIHitTestMode::None;
-            item->AddChild(dot);
-
-            auto col = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
-            col->WidthMode = UISizeMode::Fill;
-            col->HeightMode = UISizeMode::Auto;
-            col->HitTestMode = NoxUI::UIHitTestMode::None;
-            col->AddChild(Text(fx.Name, "StudioTrackName"));
-            std::string dialList;
-            for (const InstrumentDial& d : fx.Dials)
-                dialList += (dialList.empty() ? "" : ", ") + d.Label;
-            col->AddChild(Text(dialList, "StudioTrackSub"));
-            item->AddChild(col);
-            list->AddChild(item);
-        }
-
-        // Instruments section (drag or click to add a new track; Shift+click swaps selected track's instrument)
-        auto instHdr = Text("INSTRUMENTS (Shift+click swaps)", "TableHeader");
-        instHdr->StyleClasses = { "StudioPaletteSection" };
-        list->AddChild(instHdr);
-        for (const InstrumentInfo& inst : StudioInstrumentList())
-        {
-            const std::string name = inst.Name;
-            auto item = MakeUI<PaletteNodeItem>(m_Graph.get(), [this, name](bool shift)
-            {
-                if (shift && m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount())
-                    SetInstrument(static_cast<size_t>(m_SelectedTrack), name);
-                else
-                    AddTrack(name);
-            });
-            item->Tooltip = inst.Name + " (" + inst.Category + "): " + inst.HowItSounds +
-                            " — click or drag onto graph to add track (Shift+click to swap selected track)";
-
-            auto dot = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
-            dot->StyleClass = "StudioPaletteInstDot";
-            dot->DrawBackground = true;
-            dot->WidthMode = UISizeMode::Auto;
-            dot->HeightMode = UISizeMode::Fill;
-            dot->HitTestMode = NoxUI::UIHitTestMode::None;
-            item->AddChild(dot);
-
-            auto col = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
-            col->WidthMode = UISizeMode::Fill;
-            col->HeightMode = UISizeMode::Auto;
-            col->HitTestMode = NoxUI::UIHitTestMode::None;
-            col->AddChild(Text(inst.Name, "StudioTrackName"));
-            col->AddChild(Text(inst.Category, "StudioTrackSub"));
-            item->AddChild(col);
-            list->AddChild(item);
-        }
-
-        scroll->AddChild(list);
+        m_PaletteList = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 1.0f);
+        m_PaletteList->WidthMode = UISizeMode::Fill;
+        m_PaletteList->HeightMode = UISizeMode::Auto;
+        scroll->AddChild(m_PaletteList);
         sidebar->AddChild(scroll);
+
+        RebuildPaletteContent();
         return sidebar;
+    }
+
+    void StudioWindow::RebuildPaletteContent()
+    {
+        if (!m_PaletteList)
+            return;
+        m_PaletteList->ClearChildren();
+
+        auto addCard = [&](const std::string& title, const std::string& sub, const std::string& tooltip,
+                           const char* accentClass, const char* accentVariant,
+                           std::function<void(bool)> onActivate,
+                           const char* rowStyleClass = "StudioTrackRow",
+                           std::function<bool()> isActive = {})
+        {
+            auto item = MakeUI<PaletteNodeItem>(m_Graph.get(), std::move(onActivate), rowStyleClass);
+            item->Tooltip = tooltip;
+            item->AddChild(AccentBar(accentClass, accentVariant));
+
+            if (sub.empty())
+            {
+                auto nameLbl = Text(title, "StudioTrackName");
+                nameLbl->WidthMode = UISizeMode::Fill;
+                item->AddChild(nameLbl);
+            }
+            else
+            {
+                auto col = MakeUI<NoxUI::UIStackBox>(UIOrientation::Vertical, 0.0f);
+                col->WidthMode = UISizeMode::Fill;
+                col->HeightMode = UISizeMode::Auto;
+                col->HitTestMode = NoxUI::UIHitTestMode::None;
+                col->AddChild(Text(title, "StudioTrackName"));
+                col->AddChild(Text(sub, "StudioTrackSub"));
+                item->AddChild(col);
+            }
+
+            if (isActive)
+            {
+                PaletteNodeItem* raw = item.get();
+                NoxUI::AppendSync(*item, [raw, active = std::move(isActive)]()
+                {
+                    const bool on = active();
+                    if (on && raw->StyleVariant != "on")
+                        raw->StyleVariant = "on";
+                    else if (!on && raw->StyleVariant == "on")
+                        raw->StyleVariant = "";
+                });
+            }
+            m_PaletteList->AddChild(item);
+        };
+
+        switch (m_PaletteTab)
+        {
+        case PaletteTab::Inst:
+        {
+            std::vector<std::string> categories;
+            const auto& instruments = StudioInstrumentList();
+            for (const InstrumentInfo& inst : instruments)
+            {
+                if (std::find(categories.begin(), categories.end(), inst.Category) == categories.end())
+                    categories.push_back(inst.Category);
+            }
+            bool firstCategory = true;
+            for (const std::string& cat : categories)
+            {
+                auto hdr = Text(UpperText(cat), "TableHeader");
+                if (!firstCategory)
+                    hdr->StyleClasses = { "StudioPaletteSection" };
+                firstCategory = false;
+                m_PaletteList->AddChild(hdr);
+
+                for (const InstrumentInfo& inst : instruments)
+                {
+                    if (inst.Category != cat)
+                        continue;
+                    const std::string name = inst.Name;
+                    addCard(inst.Name, "",
+                            inst.Name + " (" + inst.Category + "): " + inst.HowItSounds +
+                                " — click or drag onto graph to add track (Shift+click swaps selected track)",
+                            "StudioPaletteInstDot", "",
+                            [this, name](bool shift)
+                            {
+                                if (shift && m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount())
+                                    SetInstrument(static_cast<size_t>(m_SelectedTrack), name);
+                                else
+                                    AddTrack(name);
+                            });
+                }
+            }
+            break;
+        }
+        case PaletteTab::Notes:
+        {
+            m_PaletteList->AddChild(Text("NOTE DRIVERS (selected track)", "TableHeader"));
+            addCard("16-Step Sequencer", "Auto drum/bass step grid",
+                    "Toggle 16-Step Sequencer on selected track (auto-populates drum or bass steps)",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("16-Step Sequencer", [this](size_t track, TrackDrivers& d)
+                        {
+                            const bool enable = !d.Steps.Enabled;
+                            if (enable && d.Steps.Rows.empty())
+                            {
+                                const NoxAudio::MusicTrack& t = m_Session.Track(track);
+                                const bool isDrums = t.Drums || NoxAudio::IsDrumKit(t.Instrument);
+                                d.Steps = isDrums ? MakeDefaultDrumSteps() : MakeDefaultBassSteps();
+                            }
+                            d.Steps.Enabled = enable;
+                            return enable;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Steps.Enabled;
+                    });
+
+            addCard("Arpeggiator (Up 1/16)", "Arpeggiate chords Up 1/16",
+                    "Toggle 1/16 Up Arpeggiator on selected track",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("Arpeggiator (Up 1/16)", [](size_t, TrackDrivers& d)
+                        {
+                            const bool enable = !d.Arp.Enabled;
+                            d.Arp.Enabled = enable;
+                            if (enable)
+                            {
+                                d.Arp.Mode = ArpMode::Up;
+                                d.Arp.RateBeats = 0.25f;
+                            }
+                            return enable;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Arp.Enabled;
+                    });
+
+            addCard("Chord Progression (I-V-vi-IV)", "4-bar chord generator",
+                    "Toggle I-V-vi-IV Chord Progression driver on selected track",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("Chord Progression (I-V-vi-IV)", [](size_t, TrackDrivers& d)
+                        {
+                            const bool enable = !d.Chord.Enabled;
+                            d.Chord.Enabled = enable;
+                            if (enable)
+                                d.Chord.Degrees = { 0, 4, 5, 3 };
+                            return enable;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Chord.Enabled;
+                    });
+
+            addCard("Marbles (Euclidean Melody)", "Generative Euclidean melody",
+                    "Toggle Marbles Euclidean Melody driver on selected track (Shift+click cycles seed)",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool shift)
+                    {
+                        ToggleDriverOnSelected("Marbles (Euclidean Melody)", [shift](size_t, TrackDrivers& d)
+                        {
+                            if (shift && d.Marbles.Enabled)
+                            {
+                                d.Marbles.Seed = (d.Marbles.Seed % 16) + 1;
+                                return true;
+                            }
+                            d.Marbles.Enabled = !d.Marbles.Enabled;
+                            return d.Marbles.Enabled;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Marbles.Enabled;
+                    });
+
+            addCard("Chord Preset (Cycle)", "Pop / Anime / Lo-Fi / Epic",
+                    "Cycle chord progression preset on selected track and enable Chord driver",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("Chord Preset", [](size_t, TrackDrivers& d)
+                        {
+                            d.Chord.Enabled = true;
+                            ApplyChordPreset(d.Chord, (d.Chord.Preset + 1) % kChordPresetCount);
+                            return true;
+                        });
+                    });
+
+            addCard("Strum (Alt+S Roll)", "Roll chords like guitar/harp",
+                    "Toggle Strumizer on selected track",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("Strum", [](size_t, TrackDrivers& d)
+                        {
+                            d.Strum.Enabled = !d.Strum.Enabled;
+                            return d.Strum.Enabled;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Strum.Enabled;
+                    });
+
+            addCard("Humanize Groove", "Subtle live timing & velocity",
+                    "Toggle Humanize groove on selected track",
+                    "StudioTrackAccent", "StudioTrack2",
+                    [this](bool)
+                    {
+                        ToggleDriverOnSelected("Humanize Groove", [](size_t, TrackDrivers& d)
+                        {
+                            d.Humanize.Enabled = !d.Humanize.Enabled;
+                            return d.Humanize.Enabled;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.Drivers(static_cast<size_t>(m_SelectedTrack)).Humanize.Enabled;
+                    });
+
+            addCard("Typing Keys Piano", "Play Z..M / Q..U live!",
+                    "Toggle Typing Keyboard to Piano Keyboard (Z-M = C4-B4, Q-U = C5-B5)",
+                    "StudioTrackAccent", "StudioTrack0",
+                    [this](bool)
+                    {
+                        m_TypingKeys = !m_TypingKeys;
+                        SetStatus(m_TypingKeys ? "Typing Keys ON — play Z..M (C4-B4) and Q..U (C5-B5) live!" : "Typing Keys OFF");
+                        RebuildPaletteContent();
+                        m_Context.RequestRedraw();
+                    },
+                    "StudioTrackRow",
+                    [this]() { return m_TypingKeys; });
+            break;
+        }
+        case PaletteTab::Mod:
+        {
+            m_PaletteList->AddChild(Text("MODULATORS (selected track)", "TableHeader"));
+            auto ensureFilterEffect = [this](size_t track) -> int
+            {
+                const auto& effects = m_Session.Effects(track);
+                for (size_t i = 0; i < effects.size(); ++i)
+                    if (effects[i].Type == NoxAudio::AudioEffectType::Filter)
+                        return static_cast<int>(i);
+                return m_Session.AddEffect(track, "Filter");
+            };
+
+            addCard("Heart Sidechain Pump", "Heart -> Vol (auto Drum SC)",
+                    "Attach Heart Sidechain Pump to selected track (auto-wires to Drum Kit if present)",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this](bool)
+                    {
+                        ApplyModPreset("Heart Sidechain Pump", [this](size_t track)
+                        {
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::Heart;
+                            mod.Target = NoxAudio::ModTargetType::Volume;
+                            mod.Depth = 0.72f;
+                            mod.RateBeats = 1.0f;
+                            for (const NoxAudio::MusicTrack& t : m_Session.Song().Tracks)
+                            {
+                                if (t.Drums || NoxAudio::IsDrumKit(t.Instrument))
+                                {
+                                    mod.SidechainTrack = t.Name;
+                                    break;
+                                }
+                            }
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("LFO -> Filter Wobble", "Auto Filter + 1/4 LFO cutoff",
+                    "Ensure Filter effect on selected track and attach 1/4-beat LFO to Frequency",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this, ensureFilterEffect](bool)
+                    {
+                        ApplyModPreset("LFO -> Filter Wobble", [this, ensureFilterEffect](size_t track)
+                        {
+                            const int filterIdx = ensureFilterEffect(track);
+                            if (filterIdx < 0)
+                                return false;
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::LFO;
+                            mod.Target = NoxAudio::ModTargetType::EffectParam;
+                            mod.EffectIndex = filterIdx;
+                            mod.Parameter = "Frequency";
+                            mod.RateBeats = 1.0f;
+                            mod.Depth = 0.75f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("LFO -> Volume Tremolo", "1/8 LFO -> Track Volume",
+                    "Attach 1/8-beat LFO Volume Tremolo to selected track",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this](bool)
+                    {
+                        ApplyModPreset("LFO -> Volume Tremolo", [this](size_t track)
+                        {
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::LFO;
+                            mod.Target = NoxAudio::ModTargetType::Volume;
+                            mod.RateBeats = 0.5f;
+                            mod.Depth = 0.55f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("LFO -> Stereo Pan", "1/2 LFO -> Stereo Pan",
+                    "Attach 2-beat LFO Stereo Pan modulation to selected track",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this](bool)
+                    {
+                        ApplyModPreset("LFO -> Stereo Pan", [this](size_t track)
+                        {
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::LFO;
+                            mod.Target = NoxAudio::ModTargetType::Pan;
+                            mod.RateBeats = 2.0f;
+                            mod.Depth = 0.80f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("LFO -> Pitch Vibrato", "Smooth pitch vibrato wobble",
+                    "Attach LFO Pitch Vibrato modulation to selected track",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this](bool)
+                    {
+                        ApplyModPreset("LFO -> Pitch Vibrato", [this](size_t track)
+                        {
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::LFO;
+                            mod.Target = NoxAudio::ModTargetType::Pitch;
+                            mod.RateBeats = 0.5f;
+                            mod.Depth = 0.35f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("Envelope -> Filter Snap", "Auto Filter + beat envelope",
+                    "Ensure Filter effect on selected track and attach Envelope cutoff snap",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this, ensureFilterEffect](bool)
+                    {
+                        ApplyModPreset("Envelope -> Filter Snap", [this, ensureFilterEffect](size_t track)
+                        {
+                            const int filterIdx = ensureFilterEffect(track);
+                            if (filterIdx < 0)
+                                return false;
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::Envelope;
+                            mod.Target = NoxAudio::ModTargetType::EffectParam;
+                            mod.EffectIndex = filterIdx;
+                            mod.Parameter = "Frequency";
+                            mod.RateBeats = 1.0f;
+                            mod.Depth = 0.80f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("Random -> Filter S&H", "Auto Filter + 1/8 S&H cutoff",
+                    "Ensure Filter effect on selected track and attach 1/8-beat Random S&H to Frequency",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this, ensureFilterEffect](bool)
+                    {
+                        ApplyModPreset("Random -> Filter S&H", [this, ensureFilterEffect](size_t track)
+                        {
+                            const int filterIdx = ensureFilterEffect(track);
+                            if (filterIdx < 0)
+                                return false;
+                            NoxAudio::MusicModulator mod;
+                            mod.Source = NoxAudio::ModSourceType::Random;
+                            mod.Target = NoxAudio::ModTargetType::EffectParam;
+                            mod.EffectIndex = filterIdx;
+                            mod.Parameter = "Frequency";
+                            mod.RateBeats = 0.5f;
+                            mod.Depth = 0.65f;
+                            return m_Session.AddModulator(track, mod) >= 0;
+                        });
+                    });
+
+            addCard("Pitch Slide (Glide 100ms)", "Toggle portamento glide",
+                    "Toggle 100ms Pitch Slide (Glide) on selected track",
+                    "StudioTrackAccent", "StudioTrack4",
+                    [this](bool)
+                    {
+                        ApplyModPreset("Pitch Slide (Glide 100ms)", [this](size_t track)
+                        {
+                            const float cur = m_Session.TrackGlide(track);
+                            m_Session.SetTrackGlide(track, cur > 0.0f ? 0.0f : 0.10f);
+                            return true;
+                        });
+                    },
+                    "StudioTrackRow",
+                    [this]()
+                    {
+                        return m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount() &&
+                               m_Session.TrackGlide(static_cast<size_t>(m_SelectedTrack)) > 0.0f;
+                    });
+            break;
+        }
+        case PaletteTab::FX:
+        {
+            m_PaletteList->AddChild(Text("EFFECT NODES (drag or click)", "TableHeader"));
+            for (const EffectInfo& fx : StudioEffectList())
+            {
+                const std::string name = fx.Name;
+                std::string dialList;
+                for (const InstrumentDial& d : fx.Dials)
+                    dialList += (dialList.empty() ? "" : ", ") + d.Label;
+                addCard(fx.Name, dialList,
+                        fx.Name + ": " + fx.Description + " — click or drag onto the graph to attach to the selected track",
+                        "StudioPaletteFxDot", "",
+                        [this, name](bool) { AddEffectToSelected(name); });
+            }
+            break;
+        }
+        case PaletteTab::Cards:
+        {
+            auto saveBtn = ToolButton("+ Save Track to Card", "lucide:plus",
+                                      "Save the selected track (instrument, dials, effects, notes & drivers) to a reusable Memory Card",
+                                      false, [this]() { SaveSelectedTrackToCard(); });
+            saveBtn->WidthMode = UISizeMode::Fill;
+            m_PaletteList->AddChild(saveBtn);
+
+            auto hdr = Text("MEMORY CARDS (Shift+click applies)", "TableHeader");
+            hdr->StyleClasses = { "StudioPaletteSection" };
+            m_PaletteList->AddChild(hdr);
+
+            const auto& cards = m_Session.Cards().Cards();
+            for (size_t idx = 0; idx < cards.size(); ++idx)
+            {
+                const MemoryCard& card = cards[idx];
+                const std::string inst = card.Track.Instrument.empty() ? std::string("Track") : card.Track.Instrument;
+                const std::string sub = inst + " \xC2\xB7 " + std::to_string(card.Track.Notes.size()) + " notes";
+                addCard(card.Name, sub,
+                        card.Name + " (" + sub + ") — click to stamp as new track, Shift+click to apply to selected track",
+                        "StudioTrackAccent", "StudioTrack3",
+                        [this, idx](bool shift)
+                        {
+                            m_Context.Defer([this, idx, shift]()
+                            {
+                                const auto& bank = m_Session.Cards().Cards();
+                                if (idx >= bank.size())
+                                    return;
+                                const std::string cardName = bank[idx].Name;
+                                if (shift && m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount())
+                                {
+                                    const size_t track = static_cast<size_t>(m_SelectedTrack);
+                                    if (!m_Session.ApplyCardToTrack(idx, track))
+                                        return;
+                                    m_Session.Commit("Apply Card " + cardName);
+                                    m_Graph->Rebuild(false);
+                                    RenderChanged(TrackLabel(track) + ": applied card \"" + cardName + "\"", true);
+                                }
+                                else
+                                {
+                                    const int newTrack = m_Session.AddTrackFromCard(idx);
+                                    if (newTrack < 0)
+                                    {
+                                        SetStatus("Maximum tracks reached (" + std::to_string(StudioPlayer::kMaxTracks) + ")", true);
+                                        return;
+                                    }
+                                    m_Session.Commit("Add Card " + cardName);
+                                    TracksChanged();
+                                    SelectTrack(newTrack);
+                                    RenderChanged("Added card \"" + cardName + "\"", true);
+                                }
+                            });
+                        },
+                        "StudioMemoryCard");
+            }
+            break;
+        }
+        }
+    }
+
+    std::filesystem::path StudioWindow::MemoryCardsFolder() const
+    {
+        if (!m_Host.DataFolder.empty())
+            return m_Host.DataFolder / "MemoryCards";
+        return {};
+    }
+
+    void StudioWindow::SaveSelectedTrackToCard()
+    {
+        m_Context.Defer([this]()
+        {
+            if (m_Session.TrackCount() == 0)
+            {
+                SetStatus("Add a track first before saving a Memory Card.", true);
+                return;
+            }
+            const size_t track = m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount()
+                ? static_cast<size_t>(m_SelectedTrack) : 0;
+            const std::string name = TrackLabel(track);
+            if (!m_Session.SaveTrackToCard(track, name))
+                return;
+            const std::filesystem::path cardsDir = MemoryCardsFolder();
+            std::string error;
+            if (!cardsDir.empty() && !m_Session.Cards().Cards().empty())
+            {
+                if (!m_Session.Cards().SaveCard(m_Session.Cards().Cards().back(), cardsDir, error))
+                    SetStatus("Saved card \"" + name + "\" in memory (disk save failed: " + error + ")", true);
+                else
+                    SetStatus("Saved \"" + name + "\" to Memory Card Bank");
+            }
+            else
+            {
+                SetStatus("Saved \"" + name + "\" to Memory Card Bank");
+            }
+            if (m_PaletteTab == PaletteTab::Cards)
+                RebuildPaletteContent();
+            m_Context.RequestRedraw();
+        });
+    }
+
+    void StudioWindow::ToggleDriverOnSelected(const std::string& label, const std::function<bool(size_t track, TrackDrivers& drivers)>& toggle)
+    {
+        m_Context.Defer([this, label, toggle]()
+        {
+            if (m_Session.TrackCount() == 0)
+            {
+                SetStatus("Add an instrument track first before toggling a Note Driver.", true);
+                return;
+            }
+            const size_t track = m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount()
+                ? static_cast<size_t>(m_SelectedTrack) : 0;
+            TrackDrivers drivers = m_Session.Drivers(track);
+            const bool enabled = toggle(track, drivers);
+            m_Session.SetDrivers(track, drivers);
+            m_Session.Commit((enabled ? "Enable " : "Disable ") + label);
+            m_Graph->Rebuild(false);
+            m_Graph->ExternalRevision++;
+            RenderChanged(TrackLabel(track) + ": " + label + (enabled ? " ON" : " OFF"), true);
+        });
+    }
+
+    void StudioWindow::ApplyModPreset(const std::string& label, const std::function<bool(size_t track)>& apply)
+    {
+        m_Context.Defer([this, label, apply]()
+        {
+            if (m_Session.TrackCount() == 0)
+            {
+                SetStatus("Add an instrument track first before attaching a Modulator.", true);
+                return;
+            }
+            const size_t track = m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount()
+                ? static_cast<size_t>(m_SelectedTrack) : 0;
+            if (!apply(track))
+                return;
+            m_Session.Commit("Add " + label);
+            m_Graph->Rebuild(false);
+            m_Graph->ExternalRevision++;
+            RenderChanged(TrackLabel(track) + ": " + label, true);
+        });
     }
 
     // ---- Piano Roll Tools -------------------------------------------------------------------------------------------------
@@ -1010,10 +1595,71 @@ namespace NoxStudio
         m_TrackPills->ClearChildren();
         for (size_t t = 0; t < m_Session.TrackCount(); ++t)
         {
-            auto pill = ToolButton(TrackLabel(t), nullptr, TrackLabel(t) + " (" + m_Session.Track(t).Instrument + ")", false,
-                                   [this, t]() { SelectTrack(static_cast<int>(t)); });
-            SyncVariant(pill, [this, t]() { return m_SelectedTrack == static_cast<int>(t) ? "on" : ""; });
-            m_TrackPills->AddChild(pill);
+            auto tab = MakeUI<NoxUI::UIButton>(TrackLabel(t), [this, t]() { SelectTrack(static_cast<int>(t)); });
+            tab->StyleClass = "StudioTrackTab";
+            tab->AutoIcon = false;
+            tab->Tooltip = TrackLabel(t) + " (" + m_Session.Track(t).Instrument + ")";
+            tab->WidthMode = UISizeMode::Auto;
+            tab->HeightMode = UISizeMode::Auto;
+            tab->VAlign = UIAlignment::Center;
+            SyncVariant(tab, [this, t]() { return m_SelectedTrack == static_cast<int>(t) ? "on" : ""; });
+            m_TrackPills->AddChild(tab);
+        }
+    }
+
+    // ---- Song Parts Bar ---------------------------------------------------------------------------------------------------
+
+    Ref<NoxUI::UIElement> StudioWindow::BuildPartsBar()
+    {
+        m_PartsBar = Box(UIOrientation::Horizontal, "StudioPartsBar");
+        RebuildPartsBar();
+        return m_PartsBar;
+    }
+
+    void StudioWindow::RebuildPartsBar()
+    {
+        if (!m_PartsBar)
+            return;
+        m_PartsBar->ClearChildren();
+        m_PartsBar->AddChild(Text("PARTS", "StudioSidebarCount"));
+
+        auto addChip = [this](const std::string& label, const std::string& tooltip, int partIndex)
+        {
+            auto chip = MakeUI<NoxUI::UIButton>(label, [this, partIndex]()
+            {
+                m_Session.SetActivePart(partIndex);
+                if (partIndex >= 0 && static_cast<size_t>(partIndex) < m_Session.Parts().size())
+                {
+                    const SongPart& part = m_Session.Parts()[static_cast<size_t>(partIndex)];
+                    const uint64_t startFrame = m_Session.BeatsToFrames(part.StartBar * m_Session.Song().BeatsPerBar);
+                    m_Player.Seek(startFrame);
+                    SetStatus("Part: " + part.Name + " (Bars " + std::to_string(part.StartBar + 1) + "-" +
+                              std::to_string(part.StartBar + part.LengthBars) + ")");
+                }
+                else
+                {
+                    SetStatus("Full Song");
+                }
+                m_Context.RequestRedraw();
+            });
+            chip->StyleClass = "StudioPartChip";
+            chip->AutoIcon = false;
+            chip->Tooltip = tooltip;
+            chip->WidthMode = UISizeMode::Auto;
+            chip->HeightMode = UISizeMode::Auto;
+            chip->VAlign = UIAlignment::Center;
+            SyncVariant(chip, [this, partIndex]() { return m_Session.ActivePart() == partIndex ? "on" : ""; });
+            m_PartsBar->AddChild(chip);
+        };
+
+        addChip("FULL SONG", "Play the entire song", -1);
+        const auto& parts = m_Session.Parts();
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const SongPart& part = parts[i];
+            const std::string tip = part.Name + " — Bars " + std::to_string(part.StartBar + 1) + "-" +
+                                    std::to_string(part.StartBar + part.LengthBars) + " (click to focus & loop)";
+            addChip(UpperText(part.Name), tip, static_cast<int>(i));
         }
     }
 
@@ -1362,6 +2008,27 @@ namespace NoxStudio
 
     void StudioWindow::Tick()
     {
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = std::clamp(std::chrono::duration<float>(now - m_LastTickTime).count(), 0.0f, 0.1f);
+        m_LastTickTime = now;
+        if (m_Graph)
+            m_Graph->AdvanceAnimation(dt);
+
+        const int activePart = m_Session.ActivePart();
+        if (m_Player.IsPlaying() && activePart >= 0 && static_cast<size_t>(activePart) < m_Session.Parts().size())
+        {
+            const SongPart& part = m_Session.Parts()[static_cast<size_t>(activePart)];
+            const double bpb = m_Session.Song().BeatsPerBar;
+            const uint64_t startFrame = m_Session.BeatsToFrames(part.StartBar * bpb);
+            const uint64_t endFrame = m_Session.BeatsToFrames((part.StartBar + part.LengthBars) * bpb);
+            if (endFrame > startFrame)
+            {
+                const uint64_t pos = m_Player.Position();
+                if (pos >= endFrame || pos < startFrame)
+                    m_Player.Seek(startFrame);
+            }
+        }
+
         const std::string title = m_Document.Title();
         if (title != m_Title)
         {
@@ -1453,6 +2120,7 @@ namespace NoxStudio
             m = {};
         m_Graph->Rebuild(false);
         RebuildTrackPills();
+        RebuildPartsBar();
         m_PianoRoll->SetTrack(-1);
         if (m_SelectedTrack >= static_cast<int>(m_Session.TrackCount()))
             m_SelectedTrack = static_cast<int>(m_Session.TrackCount()) - 1;
@@ -1499,6 +2167,7 @@ namespace NoxStudio
         ++m_SongRevision;
         m_Graph->Rebuild(true);
         RebuildTrackPills();
+        RebuildPartsBar();
         for (MeterState& m : m_TrackMeters)
             m = {};
         m_TracksSeen = m_Session.TracksRevision();
@@ -1618,6 +2287,24 @@ namespace NoxStudio
         const bool plain = (mods & (NoxUI::UIMod::Ctrl | NoxUI::UIMod::Alt | NoxUI::UIMod::Super)) == 0;
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::Space)) { TogglePlay(); return true; }
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::Home)) { GoToStart(); return true; }
+        if (plain && m_TypingKeys && m_SelectedTrack >= 0 && static_cast<size_t>(m_SelectedTrack) < m_Session.TrackCount())
+        {
+            using K = NoxUI::UIKey;
+            static constexpr std::pair<K, int32_t> kPianoKeys[] = {
+                { K::Z, 60 }, { K::S, 61 }, { K::X, 62 }, { K::D, 63 }, { K::C, 64 }, { K::V, 65 },
+                { K::G, 66 }, { K::B, 67 }, { K::H, 68 }, { K::N, 69 }, { K::J, 70 }, { K::M, 71 },
+                { K::Q, 72 }, { K::D2, 73 }, { K::W, 74 }, { K::D3, 75 }, { K::E, 76 }, { K::R, 77 },
+                { K::D5, 78 }, { K::T, 79 }, { K::D6, 80 }, { K::Y, 81 }, { K::D7, 82 }, { K::U, 83 }
+            };
+            for (const auto& [k, midi] : kPianoKeys)
+            {
+                if (uiKey == static_cast<int>(k))
+                {
+                    m_Session.PreviewNote(static_cast<size_t>(m_SelectedTrack), midi, 0.85f);
+                    return true;
+                }
+            }
+        }
         if (plain && uiKey == static_cast<int>(NoxUI::UIKey::F)) { m_Graph->FitAll(); m_Context.RequestRedraw(); return true; }
         const bool shift = (mods & NoxUI::UIMod::Shift) != 0;
         if (ctrl && !shift && uiKey == static_cast<int>(NoxUI::UIKey::Z)) { Undo(); return true; }
@@ -1680,8 +2367,15 @@ namespace NoxStudio
         const float dt = m_LastMeterTime < 0.0 ? 0.0f : static_cast<float>(std::clamp(now - m_LastMeterTime, 0.0, 0.25));
         m_LastMeterTime = now;
         const size_t count = std::min<size_t>(m_Session.TrackCount(), StudioPlayer::kMaxTracks);
+        std::vector<float> levels(count, 0.0f);
         for (size_t i = 0; i < count; ++i)
+        {
             m_TrackMeters[i].Follow(m_Player.TakeTrackMeter(static_cast<uint32_t>(i)), dt);
+            const NoxUI::UILevelMeter::Values& v = m_TrackMeters[i].Shown;
+            levels[i] = std::max(v.PeakLeft, v.PeakRight);
+        }
+        if (m_Graph)
+            m_Graph->SetTrackLevels(levels);
         m_MasterMeter.Follow(m_Player.TakeMasterMeter(), dt);
     }
 }

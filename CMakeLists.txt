@@ -69,6 +69,10 @@ add_library(NoxStudioCore STATIC
     src/Studio/StudioSession.cpp
     src/Studio/StudioDocument.h
     src/Studio/StudioDocument.cpp
+    src/Studio/StudioDrivers.h
+    src/Studio/StudioDrivers.cpp
+    src/Studio/StudioCards.h
+    src/Studio/StudioCards.cpp
     src/Studio/StudioInstruments.h
     src/Studio/StudioInstruments.cpp
 )
@@ -89,6 +93,8 @@ if(NOXSTUDIO_BUILD_APP)
         src/App/StudioDial.h
         src/App/StudioGraph.h
         src/App/StudioGraph.cpp
+        src/App/StudioInstrumentArt.h
+        src/App/StudioInstrumentArt.cpp
         src/App/StudioPanels.h
         src/App/StudioPanels.cpp
         src/App/StudioPianoRoll.h

@@ -50,6 +50,7 @@ namespace NoxStudio
             add(track.Drums);
             add(track.Voices);
             add(track.Mode);
+            add(track.GlideSeconds);
             for (const auto& [name, value] : track.Dials)
             {
                 text(name);
@@ -67,6 +68,32 @@ namespace NoxStudio
                 {
                     text(name);
                     add(value);
+                }
+            }
+            add(track.Modulations.size());
+            for (const NoxAudio::MusicModulator& mod : track.Modulations)
+            {
+                add(mod.Source);
+                add(mod.Target);
+                add(mod.Shape);
+                add(mod.RateBeats);
+                add(mod.Depth);
+                add(mod.EffectIndex);
+                text(mod.Parameter);
+                text(mod.SidechainTrack);
+                add(mod.Bypass);
+                if (!mod.SidechainTrack.empty())
+                {
+                    for (const NoxAudio::MusicTrack& srcTrack : performed.Tracks)
+                    {
+                        if (srcTrack.Name == mod.SidechainTrack)
+                        {
+                            add(srcTrack.Notes.size());
+                            for (const NoxAudio::MusicNote& n : srcTrack.Notes)
+                                add(n.Start);
+                            break;
+                        }
+                    }
                 }
             }
             for (const NoxAudio::MusicNote& note : track.Notes)
@@ -103,172 +130,6 @@ namespace NoxStudio
                 track.Sample = Utf8(relative.empty() ? whole : relative);
             }
             song.Folder = folder;
-        }
-
-        // Real-sample PS1 BIOS startup, matching SCPH-1001's exact 8-channel dual-tone arrangement (60.000 Hz ticks):
-        //   4 Left tracks (pan L, 0 ct) + 4 Right tracks (pan R, +12 ct) with exact per-note L/R velocities and ADSR envelopes:
-        //     0/1: Bass L/R   (prog 1, 3.vag, root C4 = 60, Attack 0.001s, Decay 0.01s, Sustain 0.56, Release 26.0s)
-        //     2/3: Chimes L/R (prog 3, 1.vag, root C5 = 72, Attack 0.001s, Decay 0.01s, Sustain 0.69, Release  1.0s)
-        //     4/5: Choir L/R  (prog 0, 1.vag, root C5 = 72, Attack 1.49s,  Decay 4.84s, Sustain 0.00, Release  2.0s)
-        //     6/7: Swoosh L/R (prog 2, 2.vag, root F#3 = 54, Attack 0.87s, Decay 0.01s, Sustain 1.00, Release 0.02s)
-        NoxAudio::MusicSong MakePS1BootSampleSong()
-        {
-            NoxAudio::MusicSong song;
-            song.Name = "PS1 Boot";
-            song.Tempo = 60.0; // 1 beat = 1 second = 60 sequencer ticks
-            auto makeTrack = [](const char* name, float gainDb, float pan)
-            {
-                NoxAudio::MusicTrack t;
-                t.Name = name;
-                t.Instrument = "Sampler";
-                t.GainDb = gainDb;
-                t.Pan = pan;
-                t.Voices = 24;
-                return t;
-            };
-            constexpr double kTick = 1.0 / 60.0; // Exact 60.000 Hz PS1 BIOS tick clock
-            constexpr double kPat2Off = 17.0;    // Pattern 2 starts at tick 107 with clip offset 90 -> abs tick = note_tick + 17
-            constexpr double kPat3 = 474.0 * kTick; // 7.9000 s (Game Boot 1: 32 ticks = 0.5333 s)
-            constexpr double kPat4 = 507.0 * kTick; // 8.4500 s (Game Boot 2: 645 ticks = 10.75 s)
-            // 0/1: Bass L & R (Channel 1, 3.vag) — Pattern 1 (0..106 ticks) + Pattern 2 (F1 @ 186, F2 @ 187, dur 30 ticks)
-            // Bass sits at -2.0 dB (equal-power hard-pan adds +3 dB) so master peak stays ~0.78 < 0.85 (zero SoftLimit distortion!).
-            NoxAudio::MusicTrack bassL = makeTrack("Bass L (ch1)", -0.3f, -1.0f);
-            NoxAudio::MusicTrack bassR = makeTrack("Bass R (ch1)", -0.3f,  1.0f);
-            auto addPair = [](NoxAudio::MusicTrack& L, NoxAudio::MusicTrack& R, double start, double len, int32_t key, int vL, int vR)
-            {
-                L.Notes.push_back({ start, len, key, static_cast<float>(vL) / 127.0f });
-                R.Notes.push_back({ start, len, key, static_cast<float>(vR) / 127.0f });
-            };
-            addPair(bassL, bassR, 0.0, 106.0 * kTick, 36, 33, 64);                  // C2 (panned right, held 1.77 s)
-            addPair(bassL, bassR, 0.0, 106.0 * kTick, 48, 10,  6);                  // C3 (quiet left harmonic)
-            addPair(bassL, bassR, (169.0 + kPat2Off) * kTick, 30.0 * kTick, 29, 62, 36); // F1 @ 3.100 s (panned left)
-            addPair(bassL, bassR, (170.0 + kPat2Off) * kTick, 30.0 * kTick, 41, 33, 64); // F2 @ 3.117 s (panned right)
-
-            // 2/3: Chimes L & R (Channel 3, 1.vag) — exact per-note L/R velocities sweep cleanly across stereo!
-            NoxAudio::MusicTrack chimeL = makeTrack("Chimes L (ch3)", 4.2f, -1.0f);
-            NoxAudio::MusicTrack chimeR = makeTrack("Chimes R (ch3)", 4.2f,  1.0f);
-            struct LRNote { double tick; double dur; int32_t key; int vL; int vR; };
-            const LRNote seq1[16] = {
-                {  90, 15, 50,  3,  1 }, { 100, 15, 55,  5,  4 }, { 110, 15, 60,  4,  6 }, { 120, 15, 62,  3,  9 },
-                { 130, 15, 67, 11, 16 }, { 140, 15, 60,  7,  6 }, { 150, 15, 62,  8,  4 }, { 160, 15, 67, 22, 17 },
-                { 170, 15, 62,  6,  8 }, { 180, 15, 64,  3,  9 }, { 190, 15, 67, 14, 20 }, { 200, 15, 62,  5,  4 },
-                { 210, 15, 64,  6,  2 }, { 220, 15, 67, 15, 12 }, { 230, 15, 62,  2,  2 }, { 240, 25, 64,  2,  5 }
-            };
-            for (const LRNote& n : seq1)
-                addPair(chimeL, chimeR, (n.tick + kPat2Off) * kTick, n.dur * kTick, n.key, n.vL, n.vR);
-
-            const LRNote seq2[9] = {
-                { 12, 13, 48,  6,  2 }, { 16,  6, 58,  7,  6 }, { 20,  6, 63,  8, 10 }, { 24,  7, 65,  4, 12 },
-                { 28, 10, 70, 11, 16 }, { 30,  6, 60,  8,  6 }, { 34,  7, 65, 13,  5 }, { 40,  8, 67, 14, 12 },
-                { 44,  6, 72,  8, 12 }
-            };
-            for (const LRNote& n : seq2)
-                addPair(chimeL, chimeR, kPat4 + n.tick * kTick, n.dur * kTick, n.key, n.vL, n.vR);
-
-            // 4/5: Choir Swell L & R (Channel 0, 1.vag) — Pattern 3 C2 (0.53 s) + Pattern 4 G1 (10.75 s sustain-decrease!)
-            NoxAudio::MusicTrack choirL = makeTrack("Choir L (ch0)", 4.0f, -1.0f);
-            NoxAudio::MusicTrack choirR = makeTrack("Choir R (ch0)", 4.0f,  1.0f);
-            addPair(choirL, choirR, kPat3, 32.0 * kTick, 36, 12, 12);   // C2 pre-swell @ 7.900 s
-            addPair(choirL, choirR, kPat4, 645.0 * kTick, 31, 21, 22);  // G1 angelic choir swell @ 8.450 s
-
-            // 6/7: Transition Swoosh L & R (Channel 2, 2.vag) — Pattern 3 G1 (0.533 s swell into Game Boot 2!)
-            NoxAudio::MusicTrack swooshL = makeTrack("Swoosh L (ch2)", 3.5f, -1.0f);
-            NoxAudio::MusicTrack swooshR = makeTrack("Swoosh R (ch2)", 3.5f,  1.0f);
-            addPair(swooshL, swooshR, kPat3, 32.0 * kTick, 31, 37, 40);
-
-            song.Tracks = {
-                std::move(bassL), std::move(bassR), std::move(chimeL), std::move(chimeR),
-                std::move(choirL), std::move(choirR), std::move(swooshL), std::move(swooshR)
-            };
-            return song;
-        }
-
-        // Synthesised fallback of the same sequence (used when the sample files are missing).
-        NoxAudio::MusicSong MakePS1BootSong()
-        {
-            NoxAudio::MusicSong song;
-            song.Name = "PS1 Boot";
-            song.Tempo = 60.0; // 1 beat = 1 second
-
-            auto makeTrack = [](const char* name, const char* inst, float gainDb, float pan)
-            {
-                NoxAudio::MusicTrack t;
-                t.Name = name;
-                t.Instrument = inst;
-                t.GainDb = gainDb;
-                t.Pan = pan;
-                t.Voices = 24;
-                return t;
-            };
-
-            // 1. Sub Bass (Channel 1 + Channel 2 deep anchor: C2 -> F1 -> G1)
-            NoxAudio::MusicTrack sub = makeTrack("Sub Bass", "Deep Sub Bass", -3.0f, 0.0f);
-            sub.Notes.push_back({ 0.00, 2.75, 36, 0.90f }); // C2 (Cold Boot tick 0)
-            sub.Notes.push_back({ 2.82, 4.10, 29, 0.92f }); // F1 (Cold Boot tick 169)
-            sub.Notes.push_back({ 7.35, 0.90, 31, 0.95f }); // G1 (Game Boot 1 boom)
-            sub.Notes.push_back({ 7.60, 3.60, 31, 0.65f }); // G1 (Game Boot 2 drone)
-
-            // 2. Warm Sweeping Pad (Channel 1 + Channel 0: monumental full-spectrum C -> F -> G space pad)
-            NoxAudio::MusicTrack pad = makeTrack("SCE Pad", "Console Pad", -2.5f, 0.0f);
-            // Cold Boot tick 0: wide monumental C chord (C2 C3 G3 C4 E4)
-            pad.Notes.push_back({ 0.00, 2.80, 36, 0.86f });
-            pad.Notes.push_back({ 0.00, 2.80, 48, 0.72f });
-            pad.Notes.push_back({ 0.00, 2.80, 55, 0.56f });
-            pad.Notes.push_back({ 0.00, 2.80, 60, 0.48f });
-            pad.Notes.push_back({ 0.00, 2.80, 64, 0.36f });
-            // Cold Boot tick 169-170: massive drop to F (F1 F2 C3 F3)
-            pad.Notes.push_back({ 2.82, 4.20, 29, 0.86f });
-            pad.Notes.push_back({ 2.83, 4.20, 41, 0.80f });
-            pad.Notes.push_back({ 2.83, 4.20, 48, 0.55f });
-            pad.Notes.push_back({ 2.83, 4.20, 53, 0.52f });
-            // Game Boot 1 & 2: C2 + G1 dark cosmic resonance
-            pad.Notes.push_back({ 7.35, 2.20, 36, 0.55f });
-            pad.Notes.push_back({ 7.55, 3.60, 31, 0.64f });
-            pad.Notes.push_back({ 7.55, 3.60, 43, 0.45f });
-
-            // 3. Iconic Channel 3 Shimmering Chimes (exact Sequence Data.txt notes, +12st sparkling crystalline register)
-            NoxAudio::MusicTrack chimes = makeTrack("PS Chimes", "Crystal Chime", -6.5f, 0.0f);
-            struct RawNote { double start; double len; int32_t key; int vel; };
-            const RawNote seq1[16] = {
-                { 90 / 60.0, 0.30, 50 + 12, 35 },  // D4
-                { 100 / 60.0, 0.30, 55 + 12, 45 }, // G4
-                { 110 / 60.0, 0.30, 60 + 12, 50 }, // C5
-                { 120 / 60.0, 0.30, 62 + 12, 60 }, // D5
-                { 130 / 60.0, 0.30, 67 + 12, 80 }, // G5
-                { 140 / 60.0, 0.30, 60 + 12, 55 }, // C5
-                { 150 / 60.0, 0.30, 62 + 12, 60 }, // D5
-                { 160 / 60.0, 0.30, 67 + 12, 95 }, // G5
-                { 170 / 60.0, 0.30, 62 + 12, 55 }, // D5
-                { 180 / 60.0, 0.30, 64 + 12, 60 }, // E5
-                { 190 / 60.0, 0.30, 67 + 12, 90 }, // G5
-                { 200 / 60.0, 0.30, 62 + 12, 45 }, // D5
-                { 210 / 60.0, 0.30, 64 + 12, 50 }, // E5
-                { 220 / 60.0, 0.30, 67 + 12, 80 }, // G5
-                { 230 / 60.0, 0.30, 62 + 12, 30 }, // D5
-                { 240 / 60.0, 0.45, 64 + 12, 45 }  // E5
-            };
-            for (const RawNote& n : seq1)
-                chimes.Notes.push_back({ n.start, n.len, n.key, static_cast<float>(n.vel) / 127.0f });
-
-            // Sequence 2 [Game Boot 2] (exact notes from lines 78-95, authentic ~2.6s spread matching Render.flac)
-            const double t0 = 7.05;
-            const double step = 0.068;
-            const RawNote seq2[9] = {
-                { t0 + 12 * step, 13 * step, 48 + 12, 50 }, // C4
-                { t0 + 16 * step,  6 * step, 58 + 12, 55 }, // A#4
-                { t0 + 20 * step,  6 * step, 63 + 12, 65 }, // D#5
-                { t0 + 24 * step,  7 * step, 65 + 12, 70 }, // F5
-                { t0 + 28 * step, 10 * step, 70 + 12, 80 }, // A#5
-                { t0 + 30 * step,  6 * step, 60 + 12, 60 }, // C5
-                { t0 + 34 * step,  7 * step, 65 + 12, 74 }, // F5
-                { t0 + 40 * step,  8 * step, 67 + 12, 78 }, // G5
-                { t0 + 44 * step,  8 * step, 72 + 12, 70 }  // C6
-            };
-            for (const RawNote& n : seq2)
-                chimes.Notes.push_back({ n.start, n.len, n.key, static_cast<float>(n.vel) / 127.0f });
-
-            song.Tracks = { std::move(sub), std::move(pad), std::move(chimes) };
-            return song;
         }
 
         // Upgrades thin default General MIDI mappings from NoxAudio::ImportMidi into rich studio instruments
@@ -320,7 +181,7 @@ namespace NoxStudio
             }
         }
 
-        // ---- Game BGM Concepts (Flappy Bird + Stardew Valley + RPG Elements) ---------------------------------------------------
+        // ---- Game BGM Concepts (Cozy Arcade + Pastoral RPG Elements) ---------------------------------------------------
 
         NoxAudio::MusicTrack MakeConceptTrack(const char* name, const char* instrument, float gainDb, float pan, bool drums = false)
         {
@@ -334,7 +195,7 @@ namespace NoxStudio
             return t;
         }
 
-        // Concept 1: "Meadow Glide (Concept)" — Cozy Stardew Valley daytime flight (G Major, 114 BPM, 16 bars, seamless loop).
+        // Concept 1: "Meadow Glide (Concept)" — Cozy pastoral village daytime flight (G Major, 114 BPM, 16 bars, seamless loop).
         NoxAudio::MusicSong MakeMeadowGlideSong()
         {
             NoxAudio::MusicSong song;
@@ -442,7 +303,7 @@ namespace NoxStudio
             return song;
         }
 
-        // Concept 2: "Skyhop Arcade (Concept)" — Upbeat Flappy-Bird bounce + cozy marimba/chiptune hybrid (C Major, 136 BPM, 16 bars).
+        // Concept 2: "Skyhop Arcade (Concept)" — Upbeat arcade bounce + cozy marimba/chiptune hybrid (C Major, 136 BPM, 16 bars).
         NoxAudio::MusicSong MakeSkyhopArcadeSong()
         {
             NoxAudio::MusicSong song;
@@ -545,7 +406,7 @@ namespace NoxStudio
             return song;
         }
 
-        // Concept 3: "Hearth & Quests (Concept)" — Cozy Stardew / JRPG village waltz (D Major, 108 BPM, 3/4 time, 16 bars = 48 beats).
+        // Concept 3: "Hearth & Quests (Concept)" — Cozy pastoral / RPG village waltz (D Major, 108 BPM, 3/4 time, 16 bars = 48 beats).
         NoxAudio::MusicSong MakeHearthQuestsSong()
         {
             NoxAudio::MusicSong song;
@@ -656,7 +517,7 @@ namespace NoxStudio
 
             NoxAudio::MusicTrack flute   = MakeConceptTrack("Night Ocarina", "Ocarina",        -1.5f,  0.10f);
             NoxAudio::MusicTrack harp    = MakeConceptTrack("Star Harp",     "Celtic Harp",    -2.0f, -0.30f);
-            NoxAudio::MusicTrack ep      = MakeConceptTrack("Dream Rhodes",  "Studio Electric Piano", -3.5f,  0.26f);
+            NoxAudio::MusicTrack ep      = MakeConceptTrack("Dream E-Piano", "Studio Electric Piano", -3.5f,  0.26f);
             NoxAudio::MusicTrack chime   = MakeConceptTrack("Music Box",     "Studio Music Box",      -3.5f, -0.22f);
             NoxAudio::MusicTrack bass    = MakeConceptTrack("Deep Sub Bass", "Deep Sub Bass",  -0.5f,  0.00f);
             NoxAudio::MusicTrack strings = MakeConceptTrack("Fantasy Choir", "Choir Pad",      -4.5f,  0.00f);
@@ -688,7 +549,7 @@ namespace NoxStudio
                 for (int s = 0; s < 8; ++s)
                     harp.Notes.push_back({ b0 + s * 0.5, 1.30, ch.c[pat[s]] + (s >= 6 ? 12 : 0), (s == 0 || s == 4) ? 0.64f : 0.46f });
 
-                // Dreamy Rhodes extended chords on bar starts (and bar 2.5 gently in B)
+                // Dreamy E-Piano extended chords on bar starts (and bar 2.5 gently in B)
                 for (int i = 0; i < 4; ++i)
                     ep.Notes.push_back({ b0 + 0.0, 3.60, ch.c[i], 0.54f });
 
@@ -746,7 +607,7 @@ namespace NoxStudio
             song.Tempo = 98.0;
 
             NoxAudio::MusicTrack kalimba = MakeConceptTrack("Kalimba Lead",  "Studio Kalimba",        -1.5f,  0.12f);
-            NoxAudio::MusicTrack rhodes  = MakeConceptTrack("Jazz Rhodes",   "Studio Electric Piano", -2.5f, -0.22f);
+            NoxAudio::MusicTrack epiano  = MakeConceptTrack("Jazz E-Piano",  "Studio Electric Piano", -2.5f, -0.22f);
             NoxAudio::MusicTrack pluck   = MakeConceptTrack("Sky Plucks",    "Pluck Synth",    -6.0f,  0.28f);
             NoxAudio::MusicTrack bass    = MakeConceptTrack("Groove Bass",   "Studio Electric Bass",  -1.5f,  0.00f);
             NoxAudio::MusicTrack choir   = MakeConceptTrack("Cloud Choir",   "Choir Pad",      -9.0f,  0.00f);
@@ -776,11 +637,11 @@ namespace NoxStudio
                 bass.Notes.push_back({ b0 + 2.50, 0.90, ch.root,      0.76f });
                 bass.Notes.push_back({ b0 + 3.50, 0.42, ch.pass,      0.66f });
 
-                // Warm swung Rhodes jazz comping (gentle rolled chord + offbeat lift)
+                // Warm swung E-Piano jazz comping (gentle rolled chord + offbeat lift)
                 for (int i = 0; i < 4; ++i)
-                    rhodes.Notes.push_back({ b0 + 0.00 + i * 0.025, 2.20, ch.c[i], 0.56f });
+                    epiano.Notes.push_back({ b0 + 0.00 + i * 0.025, 2.20, ch.c[i], 0.56f });
                 for (int i = 0; i < 4; ++i)
-                    rhodes.Notes.push_back({ b0 + 2.50 + i * 0.020, 1.25, ch.c[i], 0.44f });
+                    epiano.Notes.push_back({ b0 + 2.50 + i * 0.020, 1.25, ch.c[i], 0.44f });
 
                 // Sparkling Pluck Synth call-and-response arps in Section B
                 if (bar >= 8)
@@ -835,7 +696,7 @@ namespace NoxStudio
             for (const Mel& m : melody)
                 kalimba.Notes.push_back({ m.beat, m.len, m.key, m.vel });
 
-            song.Tracks = { std::move(kalimba), std::move(rhodes), std::move(pluck), std::move(bass), std::move(choir), std::move(drums) };
+            song.Tracks = { std::move(kalimba), std::move(epiano), std::move(pluck), std::move(bass), std::move(choir), std::move(drums) };
             return song;
         }
 
@@ -1050,7 +911,7 @@ namespace NoxStudio
             NoxAudio::MusicTrack bass    = MakeConceptTrack("Slap Bass",     "Studio Electric Bass",     -1.0f,  0.00f);
             NoxAudio::MusicTrack drums   = MakeConceptTrack("Funk Drums",    StudioSession::kDrumKit, -12.5f, 0.00f, true);
 
-            // Mario Kart / Paper Mario style jazz-funk 9th progression (G9 -> C9 -> Bm7 -> E9 -> Am9 -> D13 -> G9 -> D13)
+            // Upbeat jazz-funk 9th progression (G9 -> C9 -> Bm7 -> E9 -> Am9 -> D13 -> G9 -> D13)
             struct BarChord { int32_t root; int32_t fifth; int32_t c[4]; };
             const BarChord prog[16] = {
                 { 43, 50, { 59, 62, 65, 69 } }, { 36, 43, { 58, 62, 64, 67 } }, // G9, C9
@@ -1314,7 +1175,7 @@ namespace NoxStudio
             return song;
         }
 
-        // Waltz 2: "Clockwork Aviary (Waltz)" — Brisk Ghibli-style sky-workshop waltz (Em -> G Major, 126 BPM, 3/4, 24 bars).
+        // Waltz 2: "Clockwork Aviary (Waltz)" — Brisk whimsical sky-workshop waltz (Em -> G Major, 126 BPM, 3/4, 24 bars).
         // Completely different chamber backing: Harpsichord + Pizzicato Strings + Solo Violin + Solo Cello + Celesta + Ocarina + Music Box!
         NoxAudio::MusicSong MakeClockworkAviarySong()
         {
@@ -1333,7 +1194,7 @@ namespace NoxStudio
 
             struct BarChord { int32_t root; int32_t c[3]; int32_t celloNote; };
             const BarChord prog[24] = {
-                // Section A (0-7, E Minor — classic Ghibli descending chromatic bass Em -> B7/D# -> Em/D -> C -> Am7 -> Em/G -> F#m7b5 -> B7)
+                // Section A (0-7, E Minor — classic descending chromatic bass Em -> B7/D# -> Em/D -> C -> Am7 -> Em/G -> F#m7b5 -> B7)
                 { 40, { 55, 59, 64 }, 52 }, { 39, { 54, 57, 63 }, 51 },
                 { 38, { 55, 59, 64 }, 50 }, { 36, { 52, 55, 60 }, 48 },
                 { 45, { 55, 60, 64 }, 57 }, { 43, { 55, 59, 64 }, 55 },
@@ -1387,7 +1248,7 @@ namespace NoxStudio
 
             struct Mel { double beat; double len; int32_t key; float vel; };
 
-            // Solo Violin: swirling whimsical E-minor Ghibli waltz in A & grand finale in C!
+            // Solo Violin: swirling whimsical E-minor waltz in A & grand finale in C!
             const Mel vioMel[] = {
                 // Bars 0-3 (Em -> B7/D# -> Em/D -> C)
                 {  0.0, 0.95, 71, 0.80f }, {  1.0, 0.95, 76, 0.84f }, {  2.0, 0.95, 79, 0.86f },
@@ -1601,7 +1462,6 @@ namespace NoxStudio
         names.push_back("Skyhop Arcade (Concept)");
         names.push_back("Hearth & Quests (Concept)");
         names.push_back("Starlight Wing (Concept)");
-        names.push_back("PS1 Boot");
         for (const std::string& n : NoxAudio::DemoSongNames())
             names.push_back(n);
         return names;
@@ -1633,7 +1493,7 @@ namespace NoxStudio
         if (name == "Cloud Lo-Fi (Original)")
         {
             SetSong(WithSoftLimit(MakeCloudLofiSong()));
-            // Warm dusty lo-fi filter on the beat so kick/snare/hats sit smoothly behind the Rhodes & Kalimba
+            // Warm dusty lo-fi filter on the beat so kick/snare/hats sit smoothly behind the E-Piano & Kalimba
             AddEffect(5, "Filter");
             SetEffectParameter(5, 0, "Frequency", 4800.0f);
             SetEffectParameter(5, 0, "Resonance", 0.707f);
@@ -1713,82 +1573,6 @@ namespace NoxStudio
             m_SourceName = "Starlight Wing (concept)";
             return true;
         }
-        if (name == "PS1 Boot")
-        {
-            // Real-sample version: the BIOS's own three samples played by its own sequence data (falls back to synthesis if missing).
-            const std::filesystem::path dir = g_AssetRoot / "samples" / "ps1";
-            if (std::filesystem::exists(dir / "1.vag") && std::filesystem::exists(dir / "2.vag") && std::filesystem::exists(dir / "3.vag"))
-            {
-                SetSong(WithSoftLimit(MakePS1BootSampleSong()));
-                struct Spec { size_t Track; const char* File; float Root; float Attack; float Release; float Loop; float Decay; float Sustain; float Fine; };
-                // Exact SCPH-1001 VAB + FL Studio project parameters (Left = 0 ct, Right = +12 ct, exact A-D-S-R envelopes).
-                const Spec specs[8] = {
-                    { 0, "3.vag", 60.0f, 0.001f, 29.0f, 1.0f, 0.010f, 0.68f,  0.0f },
-                    { 1, "3.vag", 60.0f, 0.001f, 29.0f, 1.0f, 0.010f, 0.68f, 12.0f },
-                    { 2, "1.vag", 72.0f, 0.001f,  1.0f, 1.0f, 0.010f, 0.69f,  0.0f },
-                    { 3, "1.vag", 72.0f, 0.001f,  1.0f, 1.0f, 0.010f, 0.69f, 12.0f },
-                    { 4, "1.vag", 72.0f, 1.490f,  2.5f, 1.0f, 7.500f, 0.00f,  0.0f },
-                    { 5, "1.vag", 72.0f, 1.490f,  2.5f, 1.0f, 7.500f, 0.00f, 12.0f },
-                    { 6, "2.vag", 54.0f, 0.870f,  0.02f, 0.0f, 0.010f, 1.00f,  0.0f },
-                    { 7, "2.vag", 54.0f, 0.870f,  0.02f, 0.0f, 0.010f, 1.00f, 12.0f }
-                };
-                std::string sampleError;
-                bool ok = true;
-                for (const Spec& s : specs)
-                {
-                    if (!LoadSampleForTrack(s.Track, dir / s.File, sampleError))
-                    {
-                        ok = false;
-                        break;
-                    }
-                    SetDial(s.Track, 0, s.Root);
-                    SetDial(s.Track, 1, s.Attack);
-                    SetDial(s.Track, 2, s.Release);
-                    SetDial(s.Track, 3, s.Loop);
-                    SetDial(s.Track, 5, s.Decay);
-                    SetDial(s.Track, 6, s.Sustain);
-                    SetDial(s.Track, 7, s.Fine);
-                }
-                if (ok)
-                {
-                    // Transparent 11.5 kHz low-pass on chimes (keeps full 3-8 kHz bell sparkle while trimming ultra-high aliasing)
-                    for (size_t t : { size_t(2), size_t(3) })
-                    {
-                        AddEffect(t, "Filter");
-                        SetEffectParameter(t, 0, "Frequency", 11500.0f);
-                        SetEffectParameter(t, 0, "Resonance", 0.707f);
-                    }
-                    // Lush PS1 Hall Reverb across all 8 tracks (warm HF damping 0.55 preserves glassy chime tail cleanly)
-                    for (size_t t = 0; t < TrackCount(); ++t)
-                    {
-                        AddEffect(t, "Reverb");
-                        const size_t fx = Effects(t).size() - 1;
-                        SetEffectParameter(t, fx, "Decay Time", 5.4f);  // Decay 5.4 s
-                        SetEffectParameter(t, fx, "Room Size", 0.90f); // Room size
-                        SetEffectParameter(t, fx, "Wet", -4.0f); // Hall wet level
-                        SetEffectParameter(t, fx, "Width", 1.0f);  // Full stereo width
-                        SetEffectParameter(t, fx, "HF Ratio", 0.55f); // Balanced HF damping (sparkling chimes, zero static hiss)
-                    }
-                    m_Committed = m_Song;
-                    m_SourceName = "PS1 Boot (demo)";
-                    return true;
-                }
-            }
-            SetSong(WithSoftLimit(MakePS1BootSong()));
-            // Faster swell on SCE Pad so 0:00 hits with immediate full-spectrum PS1 presence
-            SetDial(1, 1, 0.35f); // Swell 0.35s
-            // Attach Auto-Pan (sweeping L-R like Sequence Data.txt Pan 40..88) + huge PS1 Hall Reverb on PS Chimes (track 2).
-            AddEffect(2, "Auto-Pan");
-            SetEffectParameter(2, 0, "Rate", 1.0f);  // Rate 1.0 Hz
-            SetEffectParameter(2, 0, "Depth", 0.65f); // Depth 65%
-            AddEffect(2, "Reverb");
-            SetEffectParameter(2, 1, "Decay Time", 6.5f);  // 6.5s PS1 hall decay
-            SetEffectParameter(2, 1, "Room Size", 0.94f); // Room size
-            SetEffectParameter(2, 1, "Wet", -2.5f); // Lush wet hall reverb
-            m_Committed = m_Song;
-            m_SourceName = "PS1 Boot (demo)";
-            return true;
-        }
         NoxAudio::MusicSong song;
         if (!NoxAudio::MakeDemoSong(name, song))
         {
@@ -1837,6 +1621,11 @@ namespace NoxStudio
             std::stable_sort(track.Notes.begin(), track.Notes.end(), [](const NoxAudio::MusicNote& a, const NoxAudio::MusicNote& b) { return a.Start < b.Start; });
         m_Stems.assign(m_Song.Tracks.size(), nullptr);
         m_StemKeys.assign(m_Song.Tracks.size(), {});
+        m_TrackDrivers.assign(m_Song.Tracks.size(), TrackDrivers{});
+        m_CommittedDrivers = m_TrackDrivers;
+        const int totalBars = std::max(4, static_cast<int>(std::ceil(LoopBeats() / std::max(1.0, m_Song.BeatsPerBar))));
+        m_Parts = MakeDefaultSongParts(m_Song.Tracks.size(), totalBars);
+        m_ActivePart = -1;
         m_MixKey.clear();
         m_Extras = {};
         m_Problems.clear();
@@ -1937,10 +1726,17 @@ namespace NoxStudio
         track.Instrument = instrument;
         const InstrumentInfo* info = FindStudioInstrument(instrument);
         track.Drums = info && info->Drums;
+        track.GainDb = 0.0f;
+        track.Pan = 0.0f;
+        track.Mute = false;
+        track.PlayCut = track.NotesCut = track.OutCut = false;
         m_Song.Tracks.push_back(std::move(track));
         const size_t index = m_Song.Tracks.size() - 1;
         m_Stems.push_back(nullptr);
         m_StemKeys.emplace_back();
+        m_TrackDrivers.emplace_back();
+        for (SongPart& part : m_Parts)
+            part.TrackMuted.push_back(false);
         Touch();
         m_Player.Track(static_cast<uint32_t>(index)).Solo.store(false);
         ApplyMix(index);
@@ -1962,6 +1758,11 @@ namespace NoxStudio
         m_Song.Tracks.erase(m_Song.Tracks.begin() + static_cast<std::ptrdiff_t>(track));
         m_Stems.erase(m_Stems.begin() + static_cast<std::ptrdiff_t>(track));
         m_StemKeys.erase(m_StemKeys.begin() + static_cast<std::ptrdiff_t>(track));
+        if (track < m_TrackDrivers.size())
+            m_TrackDrivers.erase(m_TrackDrivers.begin() + static_cast<std::ptrdiff_t>(track));
+        for (SongPart& part : m_Parts)
+            if (track < part.TrackMuted.size())
+                part.TrackMuted.erase(part.TrackMuted.begin() + static_cast<std::ptrdiff_t>(track));
         if (track < m_Extras.Envelopes.size())
             m_Extras.Envelopes.erase(m_Extras.Envelopes.begin() + static_cast<std::ptrdiff_t>(track));
         m_Problems.clear();
@@ -1972,11 +1773,150 @@ namespace NoxStudio
         ++m_TracksRevision;
     }
 
+    const TrackDrivers& StudioSession::Drivers(size_t track) const
+    {
+        static const TrackDrivers s_Empty;
+        return track < m_TrackDrivers.size() ? m_TrackDrivers[track] : s_Empty;
+    }
+
+    void StudioSession::SetDrivers(size_t track, const TrackDrivers& drivers)
+    {
+        if (track >= m_Song.Tracks.size())
+            return;
+        if (m_TrackDrivers.size() < m_Song.Tracks.size())
+            m_TrackDrivers.resize(m_Song.Tracks.size());
+        m_TrackDrivers[track] = drivers;
+        if (drivers.AnyEnabled())
+        {
+            const int bpb = std::max(1, static_cast<int>(std::llround(m_Song.BeatsPerBar)));
+            SetNotes(track, GenerateDrivenNotes(drivers, m_Song.Tracks[track].Notes, bpb));
+        }
+        Touch();
+        ++m_EditRevision;
+    }
+
+    void StudioSession::SetActivePart(int partIndex)
+    {
+        if (partIndex < 0 || static_cast<size_t>(partIndex) >= m_Parts.size())
+            partIndex = -1;
+        if (m_ActivePart == partIndex)
+            return;
+        m_ActivePart = partIndex;
+        ApplyAllMix();
+        Touch();
+    }
+
+    void StudioSession::TogglePartTrackMute(int partIndex, size_t track)
+    {
+        if (partIndex < 0 || static_cast<size_t>(partIndex) >= m_Parts.size() || track >= m_Song.Tracks.size())
+            return;
+        SongPart& part = m_Parts[static_cast<size_t>(partIndex)];
+        if (part.TrackMuted.size() < m_Song.Tracks.size())
+            part.TrackMuted.resize(m_Song.Tracks.size(), false);
+        part.TrackMuted[track] = !part.TrackMuted[track];
+        if (m_ActivePart == partIndex)
+            ApplyMix(track);
+        Touch();
+    }
+
+    bool StudioSession::SaveTrackToCard(size_t track, const std::string& name, const std::string& category)
+    {
+        if (track >= m_Song.Tracks.size())
+            return false;
+        const TrackDrivers drv = track < m_TrackDrivers.size() ? m_TrackDrivers[track] : TrackDrivers{};
+        m_Cards.CreateFromTrack(name, category, m_Song.Tracks[track], drv);
+        return true;
+    }
+
+    int StudioSession::AddTrackFromCard(size_t cardIndex)
+    {
+        const std::vector<MemoryCard>& cards = m_Cards.Cards();
+        if (cardIndex >= cards.size() || m_Song.Tracks.size() >= StudioPlayer::kMaxTracks)
+            return -1;
+        const MemoryCard& card = cards[cardIndex];
+        NoxAudio::MusicTrack track = card.Track;
+        if (track.Name.empty())
+            track.Name = card.Name;
+        track.Mute = false;
+        track.PlayCut = track.NotesCut = track.OutCut = false;
+        for (NoxAudio::MusicEffect& fx : track.Effects)
+            fx.Cut = false;
+        std::stable_sort(track.Notes.begin(), track.Notes.end(), [](const NoxAudio::MusicNote& a, const NoxAudio::MusicNote& b)
+        {
+            return a.Start != b.Start ? a.Start < b.Start : a.Key < b.Key;
+        });
+        m_Song.Tracks.push_back(std::move(track));
+        const size_t index = m_Song.Tracks.size() - 1;
+        m_Stems.push_back(nullptr);
+        m_StemKeys.emplace_back();
+        m_TrackDrivers.push_back(card.Drivers);
+        for (SongPart& part : m_Parts)
+            part.TrackMuted.push_back(false);
+        m_Player.Track(static_cast<uint32_t>(index)).Solo.store(false);
+        ApplyMix(index);
+        Touch();
+        ++m_EditRevision;
+        ++m_TracksRevision;
+        return static_cast<int>(index);
+    }
+
+    bool StudioSession::ApplyCardToTrack(size_t cardIndex, size_t track)
+    {
+        const std::vector<MemoryCard>& cards = m_Cards.Cards();
+        if (cardIndex >= cards.size() || track >= m_Song.Tracks.size())
+            return false;
+        const MemoryCard& card = cards[cardIndex];
+        NoxAudio::MusicTrack& dst = m_Song.Tracks[track];
+        dst.Name = card.Name.empty() ? dst.Name : card.Name;
+        dst.Instrument = card.Track.Instrument;
+        dst.Drums = card.Track.Drums;
+        dst.GainDb = card.Track.GainDb;
+        dst.Pan = card.Track.Pan;
+        dst.Voices = card.Track.Voices;
+        dst.Mode = card.Track.Mode;
+        dst.Dials = card.Track.Dials;
+        dst.Effects = card.Track.Effects;
+        dst.Sample = card.Track.Sample;
+        dst.Mute = false;
+        dst.PlayCut = dst.NotesCut = dst.OutCut = false;
+        for (NoxAudio::MusicEffect& fx : dst.Effects)
+            fx.Cut = false;
+        if (m_TrackDrivers.size() < m_Song.Tracks.size())
+            m_TrackDrivers.resize(m_Song.Tracks.size());
+        m_TrackDrivers[track] = card.Drivers;
+        SetNotes(track, card.Track.Notes);
+        ApplyMix(track);
+        Touch();
+        ++m_EditRevision;
+        ++m_TracksRevision;
+        return true;
+    }
+
+    void StudioSession::ActiveNotesAtBeat(size_t track, double beat, std::vector<ActiveNoteInfo>& out) const
+    {
+        out.clear();
+        if (track >= m_Song.Tracks.size() || beat < 0.0)
+            return;
+        const std::vector<NoxAudio::MusicNote>& notes = m_Song.Tracks[track].Notes;
+        for (const NoxAudio::MusicNote& n : notes)
+        {
+            if (n.Start > beat)
+                break;
+            if (beat >= n.Start && beat < n.Start + n.Length)
+            {
+                const float age01 = n.Length > 1e-9
+                    ? static_cast<float>(std::clamp((beat - n.Start) / n.Length, 0.0, 1.0))
+                    : 0.0f;
+                out.push_back({ n.Key, n.Velocity, age01 });
+            }
+        }
+    }
+
     bool StudioSession::HasUncommittedChange() const
     {
         if (m_ChangeRevision != m_ContentRevision)
         {
-            m_Changed = !(m_Committed == m_Song);
+            m_Changed = !(m_Committed == m_Song) || (m_CommittedDrivers != m_TrackDrivers);
             m_ChangeRevision = m_ContentRevision;
         }
         return m_Changed;
@@ -1986,11 +1926,12 @@ namespace NoxStudio
     {
         if (!HasUncommittedChange())
             return;
-        m_Undo.push_back(Step{ what, std::move(m_Committed) });
+        m_Undo.push_back(Step{ what, std::move(m_Committed), std::move(m_CommittedDrivers) });
         if (m_Undo.size() > kMaxUndoSteps)
             m_Undo.erase(m_Undo.begin());
         m_Redo.clear();
         m_Committed = m_Song;
+        m_CommittedDrivers = m_TrackDrivers;
         m_ChangeRevision = 0;
     }
 
@@ -2001,7 +1942,7 @@ namespace NoxStudio
         return m_Undo.empty() ? std::string() : m_Undo.back().What;
     }
 
-    void StudioSession::Restore(const NoxAudio::MusicSong& state)
+    void StudioSession::Restore(const NoxAudio::MusicSong& state, const std::vector<TrackDrivers>& drivers)
     {
         const bool sameTracks = state.Tracks.size() == m_Song.Tracks.size();
         const std::filesystem::path folder = m_Song.Folder; // (the song may have been saved somewhere else since)
@@ -2009,11 +1950,16 @@ namespace NoxStudio
         MoveFolder(m_Song, folder);
         m_Stems.resize(m_Song.Tracks.size());
         m_StemKeys.resize(m_Song.Tracks.size());
+        m_TrackDrivers = drivers;
+        m_TrackDrivers.resize(m_Song.Tracks.size());
+        for (SongPart& part : m_Parts)
+            part.TrackMuted.resize(m_Song.Tracks.size(), false);
         for (size_t t = m_Song.Tracks.size(); t < StudioPlayer::kMaxTracks; ++t)
             m_Player.Track(static_cast<uint32_t>(t)).Solo.store(false);
         Touch();
         ApplyAllMix();
         m_Committed = m_Song;
+        m_CommittedDrivers = m_TrackDrivers;
         ++m_EditRevision;
         if (!sameTracks)
             ++m_TracksRevision;
@@ -2026,8 +1972,8 @@ namespace NoxStudio
             return false;
         Step step = std::move(m_Undo.back());
         m_Undo.pop_back();
-        m_Redo.push_back(Step{ step.What, m_Song });
-        Restore(step.State);
+        m_Redo.push_back(Step{ step.What, m_Song, m_TrackDrivers });
+        Restore(step.State, step.Drivers);
         return true;
     }
 
@@ -2038,8 +1984,8 @@ namespace NoxStudio
             return false;
         Step step = std::move(m_Redo.back());
         m_Redo.pop_back();
-        m_Undo.push_back(Step{ step.What, m_Song });
-        Restore(step.State);
+        m_Undo.push_back(Step{ step.What, m_Song, m_TrackDrivers });
+        Restore(step.State, step.Drivers);
         return true;
     }
 
@@ -2048,10 +1994,17 @@ namespace NoxStudio
         if (track >= m_Song.Tracks.size() || track >= StudioPlayer::kMaxTracks)
             return;
         const NoxAudio::MusicTrack& t = m_Song.Tracks[track];
+        bool partMuted = false;
+        if (m_ActivePart >= 0 && static_cast<size_t>(m_ActivePart) < m_Parts.size())
+        {
+            const SongPart& part = m_Parts[static_cast<size_t>(m_ActivePart)];
+            if (track < part.TrackMuted.size())
+                partMuted = part.TrackMuted[track];
+        }
         TrackMix& mix = m_Player.Track(static_cast<uint32_t>(track));
         mix.Gain.store(DbToGain(t.GainDb));
         mix.Pan.store(t.Pan);
-        mix.Mute.store(!t.Heard());
+        mix.Mute.store(!t.Heard() || partMuted);
         Touch();
     }
 
@@ -2283,6 +2236,61 @@ namespace NoxStudio
         if (effectIndex >= Effects(track).size() || Effects(track)[effectIndex].Bypass == bypass)
             return;
         m_Song.Tracks[track].Effects[effectIndex].Bypass = bypass;
+        Touch();
+        ++m_EditRevision;
+    }
+
+    const std::vector<NoxAudio::MusicModulator>& StudioSession::Modulators(size_t track) const
+    {
+        static const std::vector<NoxAudio::MusicModulator> kEmpty;
+        return track < m_Song.Tracks.size() ? m_Song.Tracks[track].Modulations : kEmpty;
+    }
+
+    int StudioSession::AddModulator(size_t track, const NoxAudio::MusicModulator& mod)
+    {
+        if (track >= m_Song.Tracks.size())
+            return -1;
+        m_Song.Tracks[track].Modulations.push_back(mod);
+        Touch();
+        ++m_EditRevision;
+        ++m_TracksRevision;
+        return static_cast<int>(m_Song.Tracks[track].Modulations.size()) - 1;
+    }
+
+    void StudioSession::RemoveModulator(size_t track, size_t modIndex)
+    {
+        if (track >= m_Song.Tracks.size() || modIndex >= m_Song.Tracks[track].Modulations.size())
+            return;
+        m_Song.Tracks[track].Modulations.erase(m_Song.Tracks[track].Modulations.begin() + static_cast<std::ptrdiff_t>(modIndex));
+        Touch();
+        ++m_EditRevision;
+        ++m_TracksRevision;
+    }
+
+    void StudioSession::SetModulator(size_t track, size_t modIndex, const NoxAudio::MusicModulator& mod)
+    {
+        if (track >= m_Song.Tracks.size() || modIndex >= m_Song.Tracks[track].Modulations.size())
+            return;
+        if (m_Song.Tracks[track].Modulations[modIndex] == mod)
+            return;
+        m_Song.Tracks[track].Modulations[modIndex] = mod;
+        Touch();
+        ++m_EditRevision;
+    }
+
+    float StudioSession::TrackGlide(size_t track) const
+    {
+        return track < m_Song.Tracks.size() ? m_Song.Tracks[track].GlideSeconds : 0.0f;
+    }
+
+    void StudioSession::SetTrackGlide(size_t track, float seconds)
+    {
+        if (track >= m_Song.Tracks.size())
+            return;
+        seconds = std::clamp(seconds, 0.0f, 1.0f);
+        if (std::fabs(m_Song.Tracks[track].GlideSeconds - seconds) < 1e-4f)
+            return;
+        m_Song.Tracks[track].GlideSeconds = seconds;
         Touch();
         ++m_EditRevision;
     }
